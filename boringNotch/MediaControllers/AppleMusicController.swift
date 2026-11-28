@@ -29,6 +29,9 @@ class AppleMusicController: MediaControllerProtocol {
     }
 
     private var notificationTask: Task<Void, Never>?
+    /// Persistent ID of the track whose artwork is currently in `playbackState`.
+    /// Artwork is transferred over Apple Events only when this changes.
+    private var artworkTrackID: String?
     
     // MARK: - Initialization
     init() {
@@ -129,6 +132,7 @@ class AppleMusicController: MediaControllerProtocol {
     }
     
     func updatePlaybackInfo() async {
+        PerfLog.count("AppleMusic.update")
         guard let descriptor = try? await fetchPlaybackInfoAsync() else { return }
         guard descriptor.numberOfItems >= 11 else { return }
         var updatedState = self.playbackState
@@ -144,7 +148,19 @@ class AppleMusicController: MediaControllerProtocol {
         updatedState.repeatMode = RepeatMode(rawValue: Int(repeatModeValue)) ?? .off
         let volumePercentage = descriptor.atIndex(9)?.int32Value ?? 50
         updatedState.volume = Double(volumePercentage) / 100.0
-        updatedState.artwork = descriptor.atIndex(10)?.data as Data?
+        let trackID = descriptor.atIndex(10)?.stringValue ?? ""
+        if trackID.isEmpty {
+            artworkTrackID = nil
+            updatedState.artwork = nil
+        } else if trackID != artworkTrackID {
+            // New track: fetch artwork once (it can be several MB over Apple Events)
+            let interval = PerfLog.begin("Apple Music artwork fetch")
+            let artwork = await fetchArtworkAsync()
+            interval.end("\((artwork?.count ?? 0) / 1024) KB")
+            updatedState.artwork = artwork
+            // Retry on the next notification if the artwork wasn't available yet
+            artworkTrackID = (artwork?.isEmpty == false) ? trackID : nil
+        }
         let lovedState = descriptor.atIndex(11)?.booleanValue ?? false
         updatedState.isFavorite = lovedState
         updatedState.lastUpdated = Date()
@@ -179,15 +195,10 @@ class AppleMusicController: MediaControllerProtocol {
                     set repeatValue to 3
                 end if
 
-                try
-                    set artData to data of artwork 1 of current track
-                on error
-                    set artData to ""
-                end try
-                
+                set trackID to persistent ID of current track
                 set currentVolume to sound volume
                 set favoriteState to favorited of current track
-                return {playerState, currentTrackName, currentTrackArtist, currentTrackAlbum, trackPosition, trackDuration, shuffleState, repeatValue, currentVolume, artData, favoriteState}
+                return {playerState, currentTrackName, currentTrackArtist, currentTrackAlbum, trackPosition, trackDuration, shuffleState, repeatValue, currentVolume, trackID, favoriteState}
             on error
                 return {false, "Not Playing", "Unknown", "Unknown", 0, 0, false, 0, 50, "", false}
             end try
@@ -195,6 +206,19 @@ class AppleMusicController: MediaControllerProtocol {
         """
         
         return try await AppleScriptHelper.execute(script)
+    }
+
+    private func fetchArtworkAsync() async -> Data? {
+        let script = """
+        tell application "Music"
+            try
+                return data of artwork 1 of current track
+            on error
+                return ""
+            end try
+        end tell
+        """
+        return try? await AppleScriptHelper.execute(script)?.data
     }
     
 }

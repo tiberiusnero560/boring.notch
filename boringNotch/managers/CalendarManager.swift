@@ -28,6 +28,18 @@ class CalendarManager: ObservableObject {
 
     private var eventStoreChangedObserver: NSObjectProtocol?
 
+    /// Identifies the last successful events fetch, so reopening the notch on the same day
+    /// with the same calendars doesn't re-query EventKit on the main actor.
+    private struct EventsFetchKey: Equatable {
+        let day: Date
+        let calendarIDs: [String]
+    }
+    private var lastEventsFetchKey: EventsFetchKey?
+    private var lastEventsFetchDate: Date = .distantPast
+    /// Set when EventKit reports changes; forces the next refresh to re-fetch.
+    private var eventsAreStale = true
+    private static let eventsMaxAge: TimeInterval = 15 * 60
+
     private init() {
         self.currentWeekStartDate = CalendarManager.startOfDay(Date())
         setupEventStoreChangedObserver()
@@ -48,7 +60,8 @@ class CalendarManager: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task {
+            Task { @MainActor in
+                self?.eventsAreStale = true
                 await self?.reloadCalendarAndReminderLists()
             }
         }
@@ -179,18 +192,38 @@ class CalendarManager: ObservableObject {
     }
 
     func updateCurrentDate(_ date: Date) async {
-        currentWeekStartDate = Calendar.current.startOfDay(for: date)
+        let day = Calendar.current.startOfDay(for: date)
+        let key = EventsFetchKey(day: day, calendarIDs: selectedCalendars.map { $0.id })
+        let isFresh = !eventsAreStale
+            && key == lastEventsFetchKey
+            && Date().timeIntervalSince(lastEventsFetchDate) < Self.eventsMaxAge
+        if isFresh {
+            PerfLog.count("Calendar.cacheHit")
+            return
+        }
+        if currentWeekStartDate != day {
+            currentWeekStartDate = day
+        }
         await updateEvents()
     }
 
     private func updateEvents() async {
         let calendarIDs = selectedCalendars.map { $0.id }
+        let day = currentWeekStartDate
+        let interval = PerfLog.begin("Calendar events fetch")
         let eventsResult = await calendarService.events(
-            from: currentWeekStartDate,
-            to: Calendar.current.date(byAdding: .day, value: 1, to: currentWeekStartDate)!,
+            from: day,
+            to: Calendar.current.date(byAdding: .day, value: 1, to: day)!,
             calendars: calendarIDs
         )
-        self.events = eventsResult
+        interval.end("\(eventsResult.count) events, \(calendarIDs.count) calendars")
+        lastEventsFetchKey = EventsFetchKey(day: day, calendarIDs: calendarIDs)
+        lastEventsFetchDate = Date()
+        eventsAreStale = false
+        // Avoid re-rendering the calendar when nothing changed
+        if eventsResult != self.events {
+            self.events = eventsResult
+        }
     }
     
     func setReminderCompleted(reminderID: String, completed: Bool) async {

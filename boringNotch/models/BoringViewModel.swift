@@ -193,8 +193,9 @@ class BoringViewModel: NSObject, ObservableObject {
         self.notchSize = openNotchSize
         self.notchState = .open
         
-        // Force music information update when notch is opened
-        MusicManager.shared.forceUpdate()
+        // Refresh music info (throttled) and fetch any deferred lyrics
+        MusicManager.shared.notchDidOpen()
+        PerformanceMonitor.shared.notchStateChanged("open")
     }
 
     func close() {
@@ -205,6 +206,8 @@ class BoringViewModel: NSObject, ObservableObject {
         self.notchSize = getClosedNotchSize(screenUUID: self.screenUUID)
         self.closedNotchSize = self.notchSize
         self.notchState = .closed
+        MusicManager.shared.notchDidClose()
+        PerformanceMonitor.shared.notchStateChanged("closed")
         self.isBatteryPopoverActive = false
         self.coordinator.sneakPeek.show = false
         self.edgeAutoOpenActive = false

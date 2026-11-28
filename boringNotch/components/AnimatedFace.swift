@@ -40,20 +40,25 @@ struct MinimalFaceFeatures: View {
             }
         }
         .frame(width: self.width, height: self.height) // Maximum size of face
-        .onAppear {
-            startBlinking()
+        // Structured task: cancelled automatically when the face disappears,
+        // so blink loops never accumulate across close/open cycles.
+        .task {
+            await blinkLoop()
         }
     }
-    
-    func startBlinking() {
-        Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in
+
+    @MainActor
+    private func blinkLoop() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(3))
+            // Skip blinking in Low Power Mode to avoid waking the app
+            guard !Task.isCancelled, !ProcessInfo.processInfo.isLowPowerModeEnabled else { continue }
             withAnimation(.spring(duration: 0.2)) {
                 isBlinking = true
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                withAnimation(.spring(duration: 0.2)) {
-                    isBlinking = false
-                }
+            try? await Task.sleep(for: .milliseconds(100))
+            withAnimation(.spring(duration: 0.2)) {
+                isBlinking = false
             }
         }
     }

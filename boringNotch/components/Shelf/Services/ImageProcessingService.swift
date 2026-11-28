@@ -8,6 +8,7 @@
 import Foundation
 import AppKit
 import CoreImage
+import CoreImage.CIFilterBuiltins
 import CoreGraphics
 import Vision
 import PDFKit
@@ -52,7 +53,8 @@ final class ImageProcessingService {
     static let shared = ImageProcessingService()
     
     private init() {}
-    private let ciContext = CIContext(options: nil)
+    // Lazy: creating/using a CIContext allocates Metal resources; only do it when an image is processed
+    private lazy var ciContext = CIContext(options: nil)
     
     // MARK: - Remove Background
     

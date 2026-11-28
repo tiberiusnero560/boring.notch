@@ -32,6 +32,8 @@ struct WheelPicker: View {
                 let spacerNum = config.offset
                 let dateCount = totalDateItems()
                 let totalItems = dateCount + 2 * spacerNum
+                // Computed once per render instead of once per cell
+                let rangeStart = rangeStartDate()
                 ForEach(0..<totalItems, id: \.self) { index in
                     if index < spacerNum || index >= spacerNum + dateCount {
                         // Leading/trailing spacers sized to match a date cell
@@ -39,7 +41,7 @@ struct WheelPicker: View {
                             .frame(width: 24, height: 24)
                             .id(index)
                     } else {
-                        let date = dateForItemIndex(index: index, spacerNum: spacerNum)
+                        let date = dateForItemIndex(index: index, spacerNum: spacerNum, startDate: rangeStart)
                         let isSelected = Calendar.current.isDate(date, inSameDayAs: selectedDate)
                         dateButton(date: date, isSelected: isSelected, id: index) {
                             selectedDate = date
@@ -157,12 +159,16 @@ struct WheelPicker: View {
         return spacerNum + stepIndex
     }
 
-    private func dateForItemIndex(index: Int, spacerNum: Int) -> Date {
+    private func rangeStartDate() -> Date {
         let cal = Calendar.current
         let today = cal.startOfDay(for: Date())
-        let startDate = cal.date(byAdding: .day, value: -config.past, to: today) ?? today
+        return cal.date(byAdding: .day, value: -config.past, to: today) ?? today
+    }
+
+    private func dateForItemIndex(index: Int, spacerNum: Int, startDate: Date? = nil) -> Date {
+        let start = startDate ?? rangeStartDate()
         let stepIndex = index - spacerNum
-        return cal.date(byAdding: .day, value: stepIndex * max(config.steps, 1), to: startDate) ?? today
+        return Calendar.current.date(byAdding: .day, value: stepIndex * max(config.steps, 1), to: start) ?? start
     }
 
     private func totalDateItems() -> Int {
@@ -171,10 +177,15 @@ struct WheelPicker: View {
         return Int(ceil(Double(range) / Double(step))) + 1
     }
 
-    private func dateToString(for date: Date) -> String {
+    /// Shared formatter: creating a DateFormatter per cell per render is expensive.
+    private static let weekdayFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "E"
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    private func dateToString(for date: Date) -> String {
+        Self.weekdayFormatter.string(from: date)
     }
 }
 
@@ -182,8 +193,11 @@ struct CalendarView: View {
     @EnvironmentObject var vm: BoringViewModel
     @ObservedObject private var calendarManager = CalendarManager.shared
     @State private var selectedDate = Date()
+    /// Debounces fetches while the date wheel is scrolling; only the settled date is fetched.
+    @State private var dateFetchTask: Task<Void, Never>?
 
     var body: some View {
+        let _ = PerfLog.count("CalendarView.body")
         VStack(spacing: 0) {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading) {
@@ -226,20 +240,25 @@ struct CalendarView: View {
         .listRowBackground(Color.clear)
         .frame(height: 120)
         .onChange(of: selectedDate) {
-            Task {
-                await calendarManager.updateCurrentDate(selectedDate)
+            dateFetchTask?.cancel()
+            let date = selectedDate
+            dateFetchTask = Task {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard !Task.isCancelled else { return }
+                await calendarManager.updateCurrentDate(date)
             }
         }
-        .onChange(of: vm.notchState) { _, _ in
-            Task {
-                await calendarManager.updateCurrentDate(Date.now)
-                selectedDate = Date.now
-            }
-        }
+        // The calendar view is created on every open, so onAppear covers opening. (A separate
+        // onChange(of: notchState) used to re-query on both open and close.)
         .onAppear {
             Task {
-                await calendarManager.updateCurrentDate(Date.now)
-                selectedDate = Date.now
+                let now = Date.now
+                // Only move the selection if the day actually changed; setting it to a new
+                // instant on the same day triggered another fetch via onChange(of: selectedDate).
+                if !Calendar.current.isDate(selectedDate, inSameDayAs: now) {
+                    selectedDate = now
+                }
+                await calendarManager.updateCurrentDate(now)
             }
         }
     }
@@ -296,9 +315,10 @@ struct EventListView: View {
         // 1) first non-all-day upcoming/in-progress event
         // 2) first all-day event
         // 3) last event (fallback)
-        let nonAllDayUpcoming = filteredEvents.first(where: { !$0.isAllDay && $0.end > now })
-        let firstAllDay = filteredEvents.first(where: { $0.isAllDay })
-        let lastEvent = filteredEvents.last
+        let events = filteredEvents  // filter once
+        let nonAllDayUpcoming = events.first(where: { !$0.isAllDay && $0.end > now })
+        let firstAllDay = events.first(where: { $0.isAllDay })
+        let lastEvent = events.last
         guard let target = nonAllDayUpcoming ?? firstAllDay ?? lastEvent else { return }
 
         Task { @MainActor in
@@ -309,6 +329,7 @@ struct EventListView: View {
     }
 
     var body: some View {
+        let _ = PerfLog.count("EventList.body")
         ScrollViewReader { proxy in
             List {
                 ForEach(filteredEvents) { event in

@@ -13,7 +13,14 @@ import UniformTypeIdentifiers
 actor ThumbnailService {
     static let shared = ThumbnailService()
 
-    private var cache: [String: NSImage] = [:]
+    /// Bounded cache; NSCache also evicts automatically under memory pressure.
+    private let cache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 64
+        return cache
+    }()
+    /// Keys stored per file path, so a removed shelf item's thumbnails can be evicted.
+    private var keysByPath: [String: Set<String>] = [:]
     private var pendingRequests: [String: Task<NSImage?, Never>] = [:]
     private let thumbnailGenerator = QLThumbnailGenerator.shared
 
@@ -22,7 +29,7 @@ actor ThumbnailService {
     func thumbnail(for url: URL, size: CGSize) async -> NSImage? {
         let cacheKey = "\(url.path)_\(size.width)x\(size.height)"
         
-        if let cached = cache[cacheKey] {
+        if let cached = cache.object(forKey: cacheKey as NSString) {
             return cached
         }
         
@@ -31,9 +38,12 @@ actor ThumbnailService {
         }
         
         let task = Task<NSImage?, Never> {
+            let interval = PerfLog.begin("Thumbnail generation")
             let thumbnail = await generateQuickLookThumbnail(for: url, size: size)
+            interval.end("\(url.lastPathComponent) success=\(thumbnail != nil)")
             if let thumbnail = thumbnail {
-                cache[cacheKey] = thumbnail
+                cache.setObject(thumbnail, forKey: cacheKey as NSString)
+                keysByPath[url.path, default: []].insert(cacheKey)
             }
             pendingRequests[cacheKey] = nil
             return thumbnail
@@ -44,11 +54,14 @@ actor ThumbnailService {
     }
     
     func clearCache() {
-        cache.removeAll()
+        cache.removeAllObjects()
+        keysByPath.removeAll()
     }
     
     func clearCache(for url: URL) {
-        cache = cache.filter { !$0.key.starts(with: url.path) }
+        for key in keysByPath.removeValue(forKey: url.path) ?? [] {
+            cache.removeObject(forKey: key as NSString)
+        }
     }
     
     // MARK: - Private Methods
@@ -57,7 +70,6 @@ actor ThumbnailService {
         let scale = await MainActor.run { NSScreen.main?.backingScaleFactor ?? 2.0 }
         
         return await url.accessSecurityScopedResource { scopedURL in
-            NSLog("🔐 ThumbnailService: obtaining security scope for \(scopedURL.path)")
             let request = QLThumbnailGenerator.Request(
                 fileAt: scopedURL,
                 size: size,
@@ -69,7 +81,6 @@ actor ThumbnailService {
             return await withCheckedContinuation { (continuation: CheckedContinuation<NSImage?, Never>) in
                 thumbnailGenerator.generateBestRepresentation(for: request) { representation, error in
                     if let rep = representation {
-                        NSLog("🔍 ThumbnailService: generated thumbnail for \(scopedURL.path)")
                         continuation.resume(returning: rep.nsImage)
                     } else {
                         if let err = error { 

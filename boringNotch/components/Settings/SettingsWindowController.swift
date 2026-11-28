@@ -33,8 +33,10 @@ class SettingsWindowController: NSWindowController {
     
     func setUpdaterController(_ controller: SPUStandardUpdaterController) {
         self.updaterController = controller
-        // Recreate the content view with the proper updater controller
-        setupWindow()
+        // Rebuild content only if it's currently installed; otherwise it's created lazily on show
+        if window?.contentView is NSHostingView<SettingsView> {
+            installContent()
+        }
     }
     
     private func setupWindow() {
@@ -57,16 +59,24 @@ class SettingsWindowController: NSWindowController {
         window.isRestorable = true
         window.identifier = NSUserInterfaceItemIdentifier("BoringNotchSettingsWindow")
         
-        // Create the SwiftUI content
-        let settingsView = SettingsView(updaterController: updaterController)
-        let hostingView = NSHostingView(rootView: settingsView)
-        window.contentView = hostingView
+        // SwiftUI content is created lazily in showWindow() and released on close,
+        // so the large settings view tree isn't kept in memory while unused.
         
         // Handle window closing
         window.delegate = self
     }
+
+    private func installContent() {
+        PerfLog.event("Settings: building view hierarchy")
+        let settingsView = SettingsView(updaterController: updaterController)
+        window?.contentView = NSHostingView(rootView: settingsView)
+    }
     
     func showWindow() {
+        if !(window?.contentView is NSHostingView<SettingsView>) {
+            installContent()
+        }
+
         // Set app to regular mode first
         NSApp.setActivationPolicy(.regular)
         
@@ -108,6 +118,17 @@ class SettingsWindowController: NSWindowController {
 extension SettingsWindowController: NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         relinquishFocus()
+        // Release the settings view hierarchy; it's rebuilt the next time Settings opens
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window?.isVisible == false else { return }
+            self.window?.contentView = nil
+            PerfLog.event("Settings: closed, view hierarchy released")
+            // Check that memory drops after the release
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                PerformanceMonitor.shared.logSnapshot(reason: "after Settings closed")
+            }
+        }
     }
     
     func windowShouldClose(_ sender: NSWindow) -> Bool {

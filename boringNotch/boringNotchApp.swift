@@ -67,6 +67,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var isScreenLocked: Bool = false
     private var windowScreenDidChangeObserver: Any?
     private var dragDetectors: [String: DragDetector] = [:] // UUID -> DragDetector
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         return false
@@ -436,6 +437,23 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         previousScreens = NSScreen.screens
+
+        setupMemoryPressureHandler()
+        PerformanceMonitor.shared.start()
+    }
+
+    /// Flush caches when the system is under memory pressure; they're all rebuildable.
+    private func setupMemoryPressureHandler() {
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak source] in
+            let level = source?.data.contains(.critical) == true ? "critical" : "warning"
+            PerfLog.event("Memory pressure \(level): purging image and thumbnail caches")
+            PerformanceMonitor.shared.logSnapshot(reason: "memory pressure \(level)")
+            ImageService.shared.purgeMemoryCache()
+            Task { await ThumbnailService.shared.clearCache() }
+        }
+        source.resume()
+        memoryPressureSource = source
     }
 
     func playWelcomeSound() {
@@ -558,6 +576,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NSApplication.shared.terminate(self)
     }
 
+    /// Onboarding is shown rarely; drop its window and view tree once finished.
+    private func releaseOnboardingWindow() {
+        DispatchQueue.main.async { [weak self] in
+            self?.onboardingWindowController?.window?.contentView = nil
+            self?.onboardingWindowController = nil
+        }
+    }
+
     private func showOnboardingWindow(step: OnboardingStep = .welcome) {
         if onboardingWindowController == nil {
             let window = NSWindow(
@@ -573,15 +599,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             window.contentView = NSHostingView(
                 rootView: OnboardingView(
                     step: step,
-                    onFinish: {
+                    onFinish: { [weak self] in
                         window.orderOut(nil)
 //                        NSApp.setActivationPolicy(.accessory)
                         window.close()
                         NSApp.deactivate()
+                        self?.releaseOnboardingWindow()
                     },
-                    onOpenSettings: {
+                    onOpenSettings: { [weak self] in
                         window.close()
                         SettingsWindowController.shared.showWindow()
+                        self?.releaseOnboardingWindow()
                     }
                 ))
             window.isRestorable = false

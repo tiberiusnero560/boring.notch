@@ -16,6 +16,7 @@ struct ShelfView: View {
     private let spacing: CGFloat = 8
 
     var body: some View {
+        let _ = PerfLog.count("ShelfView.body")
         HStack(spacing: 12) {
             FileShareView()
                 .aspectRatio(1, contentMode: .fit)

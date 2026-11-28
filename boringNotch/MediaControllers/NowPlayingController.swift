@@ -55,8 +55,8 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         await updatePlaybackInfo()
     }
 
-    private var lastMusicItem:
-        (title: String, artist: String, album: String, duration: TimeInterval, artworkData: Data?)?
+    /// Creating ISO8601DateFormatter is expensive; reuse one for every stream update.
+    private static let timestampFormatter = ISO8601DateFormatter()
 
     // MARK: - Media Remote Functions
     private let mediaRemoteBundle: CFBundle
@@ -67,6 +67,34 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
 
     private var process: Process?
     private var pipeHandler: JSONLinesPipeHandler?
+    /// We hold the write end of the adapter's stdin for our whole lifetime. When this process
+    /// exits for any reason (including SIGKILL from Xcode or a crash), the kernel closes it and
+    /// the adapter's watcher shuts the adapter down. See `adapterLifetimeWrapper`.
+    private var lifetimePipe: Pipe?
+
+    /// Perl prelude run before the adapter script. It forks a watcher that blocks reading stdin
+    /// (no polling, no wakeups); on EOF, i.e. the app went away, it terminates the adapter.
+    /// Without this, a killed app left the adapter running forever as an orphan.
+    private static let adapterLifetimeWrapper = #"""
+    my $adapter = $$;
+    my $watcher = fork();
+    if (defined $watcher && $watcher == 0) {
+        my $buffer;
+        1 while sysread(STDIN, $buffer, 64);
+        kill 'TERM', $adapter;
+        exit 0;
+    }
+    close(STDIN);
+    END { kill 'TERM', $watcher if $watcher; }
+    my $script = shift @ARGV;
+    $0 = $script;
+    do $script;
+    die $@ if $@;
+    """#
+
+    /// Coalesces bursts of MediaRemote updates (e.g. rapid play/pause flapping, or a track change
+    /// arriving as several messages) into one, so the UI updates once.
+    private static let adapterDebounceMilliseconds = 100
     private var streamTask: Task<Void, Never>?
 
     // MARK: - Initialization
@@ -197,23 +225,51 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
             return
         }
         
+        Self.terminateOrphanedAdapters()
+
         process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
-        process.arguments = [scriptURL.path, frameworkPath, "stream"]
+        process.arguments = [
+            "-e", Self.adapterLifetimeWrapper,
+            scriptURL.path, frameworkPath, "stream",
+            "--debounce=\(Self.adapterDebounceMilliseconds)"
+        ]
         
         let pipeHandler = JSONLinesPipeHandler()
         process.standardOutput = await pipeHandler.getPipe()
+        let lifetimePipe = Pipe()
+        process.standardInput = lifetimePipe
         
         self.process = process
         self.pipeHandler = pipeHandler
+        self.lifetimePipe = lifetimePipe
 
         do {
             try process.run()
+            PerformanceMonitor.adapterPID = process.processIdentifier
+            PerfLog.event("NowPlaying: mediaremote-adapter started (pid \(process.processIdentifier))")
             streamTask = Task { [weak self] in
                 await self?.processJSONStream()
             }
         } catch {
             assertionFailure("Failed to launch mediaremote-adapter.pl: \(error)")
         }
+    }
+
+    /// Kills adapters left behind by earlier runs that were killed before they could clean up
+    /// (orphans are re-parented to launchd, pid 1). Only matches this app's bundled script.
+    private static func terminateOrphanedAdapters() {
+        let pkill = Process()
+        pkill.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        pkill.arguments = ["-P", "1", "-f", "Boring Notch.app/Contents/Resources/mediaremote-adapter.pl"]
+        pkill.standardOutput = FileHandle.nullDevice
+        pkill.standardError = FileHandle.nullDevice
+        pkill.terminationHandler = { process in
+            // pkill exits 0 when it matched (and signalled) at least one process
+            if process.terminationStatus == 0 {
+                PerfLog.event("NowPlaying: terminated orphaned mediaremote-adapter process(es) from a previous run")
+            }
+        }
+        try? pkill.run()
     }
 
     // MARK: - Async Stream Processing
@@ -267,15 +323,17 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         }
 
         if let artworkDataString = payload.artworkData {
+            let memBefore = PerfLog.footprintMB()
             newPlaybackState.artwork = Data(
                 base64Encoded: artworkDataString.trimmingCharacters(in: .whitespacesAndNewlines)
             )
+            PerfLog.event(String(format: "NowPlaying: base64 decode mem %.1f -> %.1f MB", memBefore, PerfLog.footprintMB()))
         } else if !diff {
             newPlaybackState.artwork = nil
         }
 
         if let dateString = payload.timestamp,
-           let date = ISO8601DateFormatter().date(from: dateString) {
+           let date = Self.timestampFormatter.date(from: dateString) {
             newPlaybackState.lastUpdated = date
         } else if !diff {
             newPlaybackState.lastUpdated = Date()
@@ -350,7 +408,13 @@ struct NowPlayingPayload: Codable {
 actor JSONLinesPipeHandler {
     private let pipe: Pipe
     private let fileHandle: FileHandle
-    private var buffer = ""
+    /// Raw bytes not yet split into lines. Kept as Data (not String) so long base64 artwork
+    /// lines aren't repeatedly re-encoded and re-copied as they arrive in chunks.
+    private var buffer = Data()
+    /// Offset up to which `buffer` has already been scanned for a newline.
+    private var scanOffset = 0
+    private let decoder = JSONDecoder()
+    private static let newline = UInt8(ascii: "\n")
     
     init() {
         self.pipe = Pipe()
@@ -375,28 +439,31 @@ actor JSONLinesPipeHandler {
         while true {
             let data = try await readData()
             guard !data.isEmpty else { break }
-            
-            if let chunk = String(data: data, encoding: .utf8) {
-                buffer.append(chunk)
-                
-                while let range = buffer.range(of: "\n") {
-                    let line = String(buffer[..<range.lowerBound])
-                    buffer = String(buffer[range.upperBound...])
-                    
-                    if !line.isEmpty {
-                        await processJSONLine(line, as: type, onLine: onLine)
-                    }
+
+            buffer.append(data)
+
+            // Only scan bytes that haven't been checked yet
+            while let newlineIndex = buffer[(buffer.startIndex + scanOffset)...].firstIndex(of: Self.newline) {
+                let line = buffer[buffer.startIndex..<newlineIndex]
+                if !line.isEmpty {
+                    await processJSONLine(Data(line), as: type, onLine: onLine)
                 }
+                buffer.removeSubrange(buffer.startIndex...newlineIndex)
+                scanOffset = 0
             }
+            scanOffset = buffer.count
         }
     }
     
-    private func processJSONLine<T: Decodable>(_ line: String, as type: T.Type, onLine: @escaping (T) async -> Void) async {
-        guard let data = line.data(using: .utf8) else {
-            return
-        }
+    private func processJSONLine<T: Decodable>(_ data: Data, as type: T.Type, onLine: @escaping (T) async -> Void) async {
+        PerfLog.count("NowPlaying.line")
+        let isLarge = data.count > 64 * 1024
+        let memBefore = isLarge ? PerfLog.footprintMB() : 0
         do {
-            let decodedObject = try JSONDecoder().decode(T.self, from: data)
+            let decodedObject = try decoder.decode(T.self, from: data)
+            if isLarge {
+                PerfLog.event(String(format: "NowPlaying: large line %d KB, JSON decode mem %.1f -> %.1f MB", data.count / 1024, memBefore, PerfLog.footprintMB()))
+            }
             await onLine(decodedObject)
         } catch {
             // Ignore lines that can't be decoded

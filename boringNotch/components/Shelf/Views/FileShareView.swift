@@ -12,7 +12,7 @@ import UniformTypeIdentifiers
 
 struct FileShareView: View {
     @EnvironmentObject private var vm: BoringViewModel
-    @StateObject private var quickShare = QuickShareService.shared
+    @ObservedObject private var quickShare = QuickShareService.shared
     @Default(.quickShareProvider) var quickShareProvider: String
 
     @State private var hostView: NSView?
@@ -26,6 +26,9 @@ struct FileShareView: View {
     var body: some View {
         dropArea
             .background(NSViewHost(view: $hostView))
+            .onAppear {
+                quickShare.ensureProvidersDiscovered()
+            }
             .onDrop(of: [.fileURL, .url, .utf8PlainText, .plainText, .data, .image], isTargeted: $vm.dropZoneTargeting) { providers in
                 interactionNonce = .init()
                 vm.dropEvent = true
@@ -66,7 +69,7 @@ struct FileShareView: View {
                         .frame(width: 55, height: 55)
                     Image(systemName: "square.and.arrow.up")
                     Group {
-                        if let imgData = selectedProvider.imageData, let nsImg = NSImage(data: imgData) {
+                        if let nsImg = quickShare.icon(for: selectedProvider) {
                             Image(nsImage: nsImg)
                                 .resizable()
                                 .aspectRatio(contentMode: .fit)

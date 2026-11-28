@@ -44,6 +44,10 @@ final class ShelfStateViewModel: ObservableObject {
     }
 
     func remove(_ item: ShelfItem) {
+        // Evict cached thumbnails for this file so the cache doesn't hold removed items
+        if let url = item.fileURL {
+            Task { await ThumbnailService.shared.clearCache(for: url) }
+        }
         item.cleanupStoredData()
         items.removeAll { $0.id == item.id }
     }

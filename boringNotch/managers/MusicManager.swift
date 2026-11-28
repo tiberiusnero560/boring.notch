@@ -7,66 +7,96 @@
 import AppKit
 import Combine
 import Defaults
+import Observation
+import os
 import SwiftUI
+
+private let musicLog = Logger(subsystem: "com.theboringteam.boringnotch", category: "Music")
 
 let defaultImage: NSImage = .init(
     systemSymbolName: "heart.fill",
     accessibilityDescription: "Album Art"
 )!
 
-class MusicManager: ObservableObject {
+/// Uses Observation (`@Observable`) rather than `ObservableObject` so that each view only
+/// re-renders when a property it actually reads changes. For example, playback-position updates
+/// (`elapsedTime`/`timestampDate`) no longer invalidate the closed-notch live activity.
+@MainActor
+@Observable
+final class MusicManager {
     // MARK: - Properties
     static let shared = MusicManager()
-    private var cancellables = Set<AnyCancellable>()
-    private var controllerCancellables = Set<AnyCancellable>()
-    private var debounceIdleTask: Task<Void, Never>?
+    @ObservationIgnored private var cancellables = Set<AnyCancellable>()
+    @ObservationIgnored private var controllerCancellables = Set<AnyCancellable>()
+    @ObservationIgnored private var debounceIdleTask: Task<Void, Never>?
 
     // Helper to check if macOS has removed support for NowPlayingController
-    public private(set) var isNowPlayingDeprecated: Bool = false
-    private let mediaChecker = MediaChecker()
+    // Written once during startup; read from nonisolated contexts (e.g. Defaults key defaults)
+    @ObservationIgnored nonisolated(unsafe) public private(set) var isNowPlayingDeprecated: Bool = false
+    @ObservationIgnored private let mediaChecker = MediaChecker()
 
     // Active controller
-    private var activeController: (any MediaControllerProtocol)?
+    @ObservationIgnored private var activeController: (any MediaControllerProtocol)?
 
-    // Published properties for UI
-    @Published var songTitle: String = "I'm Handsome"
-    @Published var artistName: String = "Me"
-    @Published var albumArt: NSImage = defaultImage
-    @Published var isPlaying = false
-    @Published var album: String = "Self Love"
-    @Published var isPlayerIdle: Bool = true
-    @Published var animations: BoringAnimations = .init()
-    @Published var avgColor: NSColor = .white
-    @Published var bundleIdentifier: String? = nil
-    @Published var songDuration: TimeInterval = 0
-    @Published var elapsedTime: TimeInterval = 0
-    @Published var timestampDate: Date = .init()
-    @Published var playbackRate: Double = 1
-    @Published var isShuffled: Bool = false
-    @Published var repeatMode: RepeatMode = .off
-    @Published var volume: Double = 0.5
-    @Published var volumeControlSupported: Bool = true
-    @ObservedObject var coordinator = BoringViewCoordinator.shared
-    @Published var usingAppIconForArtwork: Bool = false
-    @Published var currentLyrics: String = ""
-    @Published var isFetchingLyrics: Bool = false
-    @Published var syncedLyrics: [(time: Double, text: String)] = []
-    @Published var canFavoriteTrack: Bool = false
-    @Published var isFavoriteTrack: Bool = false
+    // Observed properties for UI
+    var songTitle: String = "I'm Handsome"
+    var artistName: String = "Me"
+    var albumArt: NSImage = defaultImage
+    /// Small pre-blurred copy of the album art used for the open-notch glow effect.
+    var albumArtGlow: NSImage? = nil
+    var isPlaying = false
+    var album: String = "Self Love"
+    var isPlayerIdle: Bool = true
+    var avgColor: NSColor = .white
+    var bundleIdentifier: String? = nil
+    var songDuration: TimeInterval = 0
+    var elapsedTime: TimeInterval = 0
+    var timestampDate: Date = .init()
+    var playbackRate: Double = 1
+    var isShuffled: Bool = false
+    var repeatMode: RepeatMode = .off
+    var volume: Double = 0.5
+    var volumeControlSupported: Bool = true
+    var usingAppIconForArtwork: Bool = false
+    var currentLyrics: String = ""
+    var isFetchingLyrics: Bool = false
+    var syncedLyrics: [(time: Double, text: String)] = []
+    var canFavoriteTrack: Bool = false
+    var isFavoriteTrack: Bool = false
 
-    private var artworkData: Data? = nil
+    @ObservationIgnored private var coordinator: BoringViewCoordinator { BoringViewCoordinator.shared }
+
+    /// Fingerprint of the last artwork bytes, used for change detection. Storing a hash instead
+    /// of the bytes themselves avoids keeping a ~1 MB copy of the raw artwork alive.
+    @ObservationIgnored private var artworkFingerprint: Int? = nil
+    /// Pending app-icon fallback for tracks that arrive without artwork. Delayed because
+    /// MediaRemote often sends the metadata first and the artwork a few hundred ms later.
+    @ObservationIgnored private var appIconFallbackTask: Task<Void, Never>?
+    /// Pending "paused" state; cancelled if playback resumes within `pauseDebounce`.
+    @ObservationIgnored private var pauseDebounceTask: Task<Void, Never>?
+    private static let pauseDebounce: Duration = .milliseconds(250)
+    private static let appIconFallbackDelay: Duration = .milliseconds(500)
 
     // Store last values at the time artwork was changed
-    private var lastArtworkTitle: String = "I'm Handsome"
-    private var lastArtworkArtist: String = "Me"
-    private var lastArtworkAlbum: String = "Self Love"
-    private var lastArtworkBundleIdentifier: String? = nil
+    @ObservationIgnored private var lastArtworkTitle: String = "I'm Handsome"
+    @ObservationIgnored private var lastArtworkArtist: String = "Me"
+    @ObservationIgnored private var lastArtworkAlbum: String = "Self Love"
+    @ObservationIgnored private var lastArtworkBundleIdentifier: String? = nil
 
-    @Published var isFlipping: Bool = false
-    private var flipWorkItem: DispatchWorkItem?
+    /// Incremented for every artwork decode so stale background decodes are discarded.
+    @ObservationIgnored private var artworkGeneration: Int = 0
 
-    @Published var isTransitioning: Bool = false
-    private var transitionWorkItem: DispatchWorkItem?
+    // Lyrics are fetched lazily: only when the notch is open (or opens) for the current track.
+    @ObservationIgnored private var pendingLyricsRequest: (bundleIdentifier: String?, title: String, artist: String)?
+    @ObservationIgnored private var lyricsTask: Task<Void, Never>?
+    /// Whether any notch UI is currently expanded; set by `BoringViewModel`.
+    @ObservationIgnored private var isNotchExpanded: Bool = false
+
+    // Throttle for forced refreshes triggered by opening the notch
+    @ObservationIgnored private var lastForcedUpdate: Date = .distantPast
+    private static let forcedUpdateMinimumInterval: TimeInterval = 2
+
+    private static let lrcTimestampRegex = try? NSRegularExpression(pattern: #"\[(\d{1,2}):(\d{2})(?:\.(\d{1,2}))?\]"#)
 
     // MARK: - Initialization
     init() {
@@ -81,9 +111,9 @@ class MusicManager: ObservableObject {
         Task { @MainActor in
             do {
                 self.isNowPlayingDeprecated = try await self.mediaChecker.checkDeprecationStatus()
-                print("Deprecation check completed: \(self.isNowPlayingDeprecated)")
+                musicLog.debug("Deprecation check completed: \(self.isNowPlayingDeprecated)")
             } catch {
-                print("Failed to check deprecation status: \(error). Defaulting to false.")
+                musicLog.error("Failed to check deprecation status: \(error.localizedDescription). Defaulting to false.")
                 self.isNowPlayingDeprecated = false
             }
             
@@ -92,16 +122,11 @@ class MusicManager: ObservableObject {
         }
     }
 
-    deinit {
-        destroy()
-    }
-    
     public func destroy() {
         debounceIdleTask?.cancel()
+        lyricsTask?.cancel()
         cancellables.removeAll()
         controllerCancellables.removeAll()
-        flipWorkItem?.cancel()
-        transitionWorkItem?.cancel()
 
         // Release active controller
         activeController = nil
@@ -150,7 +175,7 @@ class MusicManager: ObservableObject {
 
     private func setActiveControllerBasedOnPreference() {
         let preferredType = Defaults[.mediaController]
-        print("Preferred Media Controller: \(preferredType)")
+        musicLog.debug("Preferred media controller: \(String(describing: preferredType))")
 
         // If NowPlaying is deprecated but that's the preference, use Apple Music instead
         let controllerType = (self.isNowPlayingDeprecated && preferredType == .nowPlaying)
@@ -166,9 +191,6 @@ class MusicManager: ObservableObject {
     }
 
     private func setActiveController(_ controller: any MediaControllerProtocol) {
-        // Cancel any existing flip animation
-        flipWorkItem?.cancel()
-
         // Set new active controller
         activeController = controller
         
@@ -179,18 +201,41 @@ class MusicManager: ObservableObject {
     }
 
     // MARK: - Update Methods
+
+    @MainActor
+    private func applyPlaybackChange(isPlaying: Bool) {
+        guard isPlaying != self.isPlaying else { return }
+        musicLog.debug("Playback state changed: \(isPlaying ? "Playing" : "Paused")")
+        PerfLog.count(isPlaying ? "Music.play" : "Music.pause")
+        withAnimation(.smooth) {
+            self.isPlaying = isPlaying
+            self.updateIdleState(state: isPlaying)
+        }
+    }
+
     @MainActor
     private func updateFromPlaybackState(_ state: PlaybackState) {
-        // Check for playback state changes (playing/paused)
-        if state.isPlaying != self.isPlaying {
-            NSLog("Playback state changed: \(state.isPlaying ? "Playing" : "Paused")")
-            withAnimation(.smooth) {
-                self.isPlaying = state.isPlaying
-                self.updateIdleState(state: state.isPlaying)
+        PerfLog.count("Music.playbackUpdate")
+        // Check for playback state changes (playing/paused).
+        // Players often flip Paused/Playing several times within a few hundred ms around a
+        // track change. Each flip animates the open player (overlay, scale, glow), which caused
+        // ~100 MB transient render memory spikes. "Playing" applies immediately; "Paused" only
+        // once it has held for `pauseDebounce`.
+        if state.isPlaying {
+            pauseDebounceTask?.cancel()
+            pauseDebounceTask = nil
+            if !self.isPlaying {
+                applyPlaybackChange(isPlaying: true)
+                if !state.title.isEmpty && !state.artist.isEmpty {
+                    self.updateSneakPeek()
+                }
             }
-
-            if state.isPlaying && !state.title.isEmpty && !state.artist.isEmpty {
-                self.updateSneakPeek()
+        } else if self.isPlaying && pauseDebounceTask == nil {
+            pauseDebounceTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: Self.pauseDebounce)
+                guard let self, !Task.isCancelled else { return }
+                self.pauseDebounceTask = nil
+                self.applyPlaybackChange(isPlaying: false)
             }
         }
 
@@ -201,39 +246,43 @@ class MusicManager: ObservableObject {
         let bundleChanged = state.bundleIdentifier != self.lastArtworkBundleIdentifier
 
         // Check for artwork changes
-        let artworkChanged = state.artwork != nil && state.artwork != self.artworkData
+        let incomingFingerprint = state.artwork.map(Self.fingerprint(of:))
+        let artworkChanged = incomingFingerprint != nil && incomingFingerprint != self.artworkFingerprint
+        if incomingFingerprint != nil {
+            // Artwork arrived (new or unchanged); no fallback needed
+            appIconFallbackTask?.cancel()
+            appIconFallbackTask = nil
+        }
         let hasContentChange = titleChanged || artistChanged || albumChanged || artworkChanged || bundleChanged
 
         // Handle artwork and visual transitions for changed content
         if hasContentChange {
-            self.triggerFlipAnimation()
-
+            PerfLog.event("Track change: \"\(state.title)\" by \(state.artist) [\(state.bundleIdentifier)] artwork=\(state.artwork.map { "\($0.count / 1024) KB" } ?? "none")")
             if artworkChanged, let artwork = state.artwork {
+                self.artworkFingerprint = incomingFingerprint
                 self.updateArtwork(artwork)
             } else if state.artwork == nil {
-                // Try to use app icon if no artwork but track changed
-                if let appIconImage = AppIconAsNSImage(for: state.bundleIdentifier) {
-                    self.usingAppIconForArtwork = true
-                    self.updateAlbumArt(newAlbumArt: appIconImage)
+                // Use the app icon if the track still has no artwork shortly after changing.
+                // Showing it immediately caused an icon flash (and a re-decode) on most track changes.
+                scheduleAppIconFallback(bundleIdentifier: state.bundleIdentifier)
+            }
+
+            // Artwork change detection no longer depends on these, so always record the latest track
+            let metadataChanged = titleChanged || artistChanged || albumChanged || bundleChanged
+            self.lastArtworkTitle = state.title
+            self.lastArtworkArtist = state.artist
+            self.lastArtworkAlbum = state.album
+            self.lastArtworkBundleIdentifier = state.bundleIdentifier
+
+            if metadataChanged {
+                // Only update sneak peek if there's actual content and something changed
+                if !state.title.isEmpty && !state.artist.isEmpty && state.isPlaying {
+                    self.updateSneakPeek()
                 }
-            }
-            self.artworkData = state.artwork
 
-            if artworkChanged || state.artwork == nil {
-                // Update last artwork change values
-                self.lastArtworkTitle = state.title
-                self.lastArtworkArtist = state.artist
-                self.lastArtworkAlbum = state.album
-                self.lastArtworkBundleIdentifier = state.bundleIdentifier
+                // Queue lyrics for the new track; they're only fetched while the notch is open
+                self.scheduleLyrics(bundleIdentifier: state.bundleIdentifier, title: state.title, artist: state.artist)
             }
-
-            // Only update sneak peek if there's actual content and something changed
-            if !state.title.isEmpty && !state.artist.isEmpty && state.isPlaying {
-                self.updateSneakPeek()
-            }
-
-            // Fetch lyrics on content change
-            self.fetchLyricsIfAvailable(bundleIdentifier: state.bundleIdentifier, title: state.title, artist: state.artist)
         }
 
         let timeChanged = state.currentTime != self.elapsedTime
@@ -288,7 +337,10 @@ class MusicManager: ObservableObject {
             self.volume = state.volume
         }
         
-        self.timestampDate = state.lastUpdated
+        // Only assign when changed: every assignment notifies observers
+        if state.lastUpdated != self.timestampDate {
+            self.timestampDate = state.lastUpdated
+        }
     }
 
     func toggleFavoriteTrack() {
@@ -340,19 +392,73 @@ class MusicManager: ObservableObject {
         setFavorite(false)
     }
 
+    // MARK: - Notch lifecycle
+
+    /// Called when a notch expands. Refreshes playback info (throttled) and fetches
+    /// lyrics for the current track if they were deferred while closed.
+    @MainActor
+    func notchDidOpen() {
+        isNotchExpanded = true
+        let now = Date()
+        if now.timeIntervalSince(lastForcedUpdate) >= Self.forcedUpdateMinimumInterval {
+            lastForcedUpdate = now
+            PerfLog.count("Music.forceUpdate")
+            forceUpdate()
+        } else {
+            PerfLog.count("Music.forceUpdateThrottled")
+        }
+        fetchPendingLyricsIfNeeded()
+    }
+
+    @MainActor
+    func notchDidClose() {
+        isNotchExpanded = false
+    }
+
     // MARK: - Lyrics
-    private func fetchLyricsIfAvailable(bundleIdentifier: String?, title: String, artist: String) {
+
+    @MainActor
+    private func scheduleLyrics(bundleIdentifier: String?, title: String, artist: String) {
+        lyricsTask?.cancel()
+        currentLyrics = ""
+        syncedLyrics = []
+
         guard Defaults[.enableLyrics], !title.isEmpty else {
-            DispatchQueue.main.async {
-                self.isFetchingLyrics = false
-                self.currentLyrics = ""
-            }
+            pendingLyricsRequest = nil
+            isFetchingLyrics = false
             return
+        }
+
+        pendingLyricsRequest = (bundleIdentifier, title, artist)
+        // Show the loading state until the fetch actually runs
+        isFetchingLyrics = true
+        if isNotchExpanded {
+            fetchPendingLyricsIfNeeded()
+        } else {
+            PerfLog.event("Lyrics: deferred until notch opens")
+        }
+    }
+
+    @MainActor
+    private func fetchPendingLyricsIfNeeded() {
+        guard let request = pendingLyricsRequest else { return }
+        pendingLyricsRequest = nil
+        PerfLog.event("Lyrics: fetching for \"\(request.title)\" (notch open)")
+        lyricsTask?.cancel()
+        lyricsTask = fetchLyricsIfAvailable(bundleIdentifier: request.bundleIdentifier, title: request.title, artist: request.artist)
+    }
+
+    @MainActor
+    private func fetchLyricsIfAvailable(bundleIdentifier: String?, title: String, artist: String) -> Task<Void, Never>? {
+        guard Defaults[.enableLyrics], !title.isEmpty else {
+            self.isFetchingLyrics = false
+            self.currentLyrics = ""
+            return nil
         }
 
         // Prefer native Apple Music lyrics when available
         if let bundleIdentifier = bundleIdentifier, bundleIdentifier.contains("com.apple.Music") {
-            Task { @MainActor in
+            return Task { @MainActor in
                 let runningApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music")
                 guard !runningApps.isEmpty else {
                     await self.fetchLyricsFromWeb(title: title, artist: artist)
@@ -385,6 +491,7 @@ class MusicManager: ObservableObject {
                     end tell
                     """
                     if let result = try await AppleScriptHelper.execute(script), let lyricsString = result.stringValue, !lyricsString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        guard !Task.isCancelled else { return }
                         self.currentLyrics = lyricsString.trimmingCharacters(in: .whitespacesAndNewlines)
                         self.isFetchingLyrics = false
                         self.syncedLyrics = []
@@ -393,10 +500,11 @@ class MusicManager: ObservableObject {
                 } catch {
                     // fall through to web lookup
                 }
+                guard !Task.isCancelled else { return }
                 await self.fetchLyricsFromWeb(title: title, artist: artist)
             }
         } else {
-            Task { @MainActor in
+            return Task { @MainActor in
                 self.isFetchingLyrics = true
                 self.currentLyrics = ""
                 await self.fetchLyricsFromWeb(title: title, artist: artist)
@@ -412,6 +520,8 @@ class MusicManager: ObservableObject {
 
     @MainActor
     private func fetchLyricsFromWeb(title: String, artist: String) async {
+        let interval = PerfLog.begin("Lyrics web fetch")
+        defer { interval.end("lines=\(syncedLyrics.count) chars=\(currentLyrics.count)") }
         let cleanTitle = normalizedQuery(title)
         let cleanArtist = normalizedQuery(artist)
         guard let encodedTitle = cleanTitle.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
@@ -430,6 +540,8 @@ class MusicManager: ObservableObject {
         }
         do {
             let (data, response) = try await URLSession.shared.data(from: url)
+            // A newer track superseded this request
+            guard !Task.isCancelled else { return }
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                 self.currentLyrics = ""
                 self.isFetchingLyrics = false
@@ -463,11 +575,10 @@ class MusicManager: ObservableObject {
     // MARK: - Synced lyrics helpers
     private func parseLRC(_ lrc: String) -> [(time: Double, text: String)] {
         var result: [(Double, String)] = []
+        // Match [mm:ss.xx] or [m:ss]; the regex is compiled once and reused
+        guard let regex = Self.lrcTimestampRegex else { return [] }
         lrc.split(separator: "\n").forEach { lineSub in
             let line = String(lineSub)
-            // Match [mm:ss.xx] or [m:ss]
-            let pattern = #"\[(\d{1,2}):(\d{2})(?:\.(\d{1,2}))?\]"#
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { return }
             let nsLine = line as NSString
             if let match = regex.firstMatch(in: line, range: NSRange(location: 0, length: nsLine.length)) {
                 let minStr = nsLine.substring(with: match.range(at: 1))
@@ -506,31 +617,55 @@ class MusicManager: ObservableObject {
         return syncedLyrics[idx].text
     }
 
-    private func triggerFlipAnimation() {
-        // Cancel any existing animation
-        flipWorkItem?.cancel()
+    private static func fingerprint(of data: Data) -> Int {
+        var hasher = Hasher()
+        hasher.combine(data.count)
+        hasher.combine(data.prefix(4096))
+        hasher.combine(data.suffix(4096))
+        return hasher.finalize()
+    }
 
-        // Create a new animation
-        let workItem = DispatchWorkItem { [weak self] in
-            self?.isFlipping = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                self?.isFlipping = false
+    private func scheduleAppIconFallback(bundleIdentifier: String) {
+        appIconFallbackTask?.cancel()
+        appIconFallbackTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.appIconFallbackDelay)
+            guard let self, !Task.isCancelled else { return }
+            self.appIconFallbackTask = nil
+            self.artworkFingerprint = nil
+            if let appIconImage = AppIconAsNSImage(for: bundleIdentifier) {
+                PerfLog.event("Artwork: none received, using app icon for \(bundleIdentifier)")
+                self.usingAppIconForArtwork = true
+                self.updateAlbumArt(newAlbumArt: appIconImage)
             }
         }
-
-        flipWorkItem = workItem
-        DispatchQueue.main.async(execute: workItem)
     }
 
     private func updateArtwork(_ artworkData: Data) {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self = self else { return }
+        artworkGeneration += 1
+        let generation = artworkGeneration
+        let wantsColor = Defaults[.coloredSpectrogram]
+        let wantsGlow = Defaults[.lightingEffect]
 
-            if let artworkImage = NSImage(data: artworkData) {
-                DispatchQueue.main.async { [weak self] in
-                    self?.usingAppIconForArtwork = false
-                    self?.updateAlbumArt(newAlbumArt: artworkImage)
-                }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let interval = PerfLog.begin("Artwork processing")
+            let memBefore = PerfLog.footprintMB()
+            // Decode straight to display size; full-resolution covers can be tens of MB
+            let decoded = NSImage.downsampled(from: artworkData)
+            let memAfterDecode = PerfLog.footprintMB()
+            guard let artworkImage = decoded else {
+                interval.end("decode failed, \(artworkData.count / 1024) KB input")
+                return
+            }
+            let color = wantsColor ? artworkImage.computeAverageColor() : nil
+            let glow = wantsGlow ? artworkImage.blurredGlow() : nil
+            let pixels = "\(Int(artworkImage.size.width))x\(Int(artworkImage.size.height))"
+            // Decoded size ≈ width × height × 4 bytes
+            interval.end("\(artworkData.count / 1024) KB in -> \(pixels) px, color=\(color != nil), glow=\(glow != nil)" + String(format: " | mem %.1f -> decode %.1f -> done %.1f MB", memBefore, memAfterDecode, PerfLog.footprintMB()))
+
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, generation == self.artworkGeneration else { return }
+                self.usingAppIconForArtwork = false
+                self.applyAlbumArt(artworkImage, glow: glow, averageColor: color)
             }
         }
     }
@@ -551,14 +686,34 @@ class MusicManager: ObservableObject {
         }
     }
 
-    private var workItem: DispatchWorkItem?
-
     func updateAlbumArt(newAlbumArt: NSImage) {
-        workItem?.cancel()
+        artworkGeneration += 1
+        let generation = artworkGeneration
+        let wantsGlow = Defaults[.lightingEffect]
         withAnimation(.smooth) {
             self.albumArt = newAlbumArt
-            if Defaults[.coloredSpectrogram] {
-                self.calculateAverageColor()
+            self.albumArtGlow = nil
+        }
+        if Defaults[.coloredSpectrogram] {
+            calculateAverageColor()
+        }
+        if wantsGlow {
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let glow = newAlbumArt.blurredGlow()
+                DispatchQueue.main.async {
+                    guard let self = self, generation == self.artworkGeneration else { return }
+                    self.albumArtGlow = glow
+                }
+            }
+        }
+    }
+
+    private func applyAlbumArt(_ image: NSImage, glow: NSImage?, averageColor: NSColor?) {
+        withAnimation(.smooth) {
+            self.albumArt = image
+            self.albumArtGlow = glow
+            if let averageColor {
+                self.avgColor = averageColor
             }
         }
     }
@@ -573,11 +728,10 @@ class MusicManager: ObservableObject {
     }
 
     func calculateAverageColor() {
+        // averageColor already completes on the main queue
         albumArt.averageColor { [weak self] color in
-            DispatchQueue.main.async {
-                withAnimation(.smooth) {
-                    self?.avgColor = color ?? .white
-                }
+            withAnimation(.smooth) {
+                self?.avgColor = color ?? .white
             }
         }
     }
@@ -660,7 +814,7 @@ class MusicManager: ObservableObject {
     }
     func openMusicApp() {
         guard let bundleID = bundleIdentifier else {
-            print("Error: appBundleIdentifier is nil")
+            musicLog.error("openMusicApp: bundle identifier is nil")
             return
         }
 
@@ -669,13 +823,11 @@ class MusicManager: ObservableObject {
             let configuration = NSWorkspace.OpenConfiguration()
             workspace.openApplication(at: appURL, configuration: configuration) { (app, error) in
                 if let error = error {
-                    print("Failed to launch app with bundle ID: \(bundleID), error: \(error)")
-                } else {
-                    print("Launched app with bundle ID: \(bundleID)")
+                    musicLog.error("Failed to launch \(bundleID): \(error.localizedDescription)")
                 }
             }
         } else {
-            print("Failed to find app with bundle ID: \(bundleID)")
+            musicLog.error("Failed to find app with bundle ID: \(bundleID)")
         }
     }
 

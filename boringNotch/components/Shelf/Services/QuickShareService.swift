@@ -25,17 +25,59 @@ class QuickShareService: ObservableObject {
     // Hold security-scoped URLs during sharing
     private var sharingAccessingURLs: [URL] = []
     private var lifecycleDelegate: SharingLifecycleDelegate?
-   
-    init() {
-        Task {
-            await discoverAvailableProviders()
+    /// Discovery shows an off-screen NSSharingServicePicker, which loads the whole Share Sheet
+    /// stack. It's deferred until sharing UI is first shown instead of running at app launch.
+    private var hasDiscoveredProviders = false
+    /// Decoded provider icons, so views don't decode image data on every render.
+    private let iconCache = NSCache<NSString, NSImage>()
+    /// Icons are displayed at ~34pt; stored as a small PNG rasterized at 2x.
+    private static let iconPointSize: CGFloat = 34
+
+    init() {}
+
+    /// Runs provider discovery once, the first time it's needed.
+    @MainActor
+    func ensureProvidersDiscovered() {
+        guard !hasDiscoveredProviders else { return }
+        hasDiscoveredProviders = true
+        Task { await discoverAvailableProviders() }
+    }
+
+    /// Cached decoded icon for a provider.
+    func icon(for provider: QuickShareProvider) -> NSImage? {
+        if let cached = iconCache.object(forKey: provider.id as NSString) {
+            return cached
         }
+        guard let data = provider.imageData, let image = NSImage(data: data) else { return nil }
+        iconCache.setObject(image, forKey: provider.id as NSString)
+        return image
+    }
+
+    /// Rasterizes a (multi-resolution) service image to a single small PNG.
+    /// `tiffRepresentation` of these images embeds every representation and can be very large.
+    private static func smallPNGData(from image: NSImage) -> Data? {
+        let pixels = Int(iconPointSize * 2)
+        var rect = CGRect(x: 0, y: 0, width: pixels, height: pixels)
+        guard let source = image.cgImage(forProposedRect: &rect, context: nil, hints: nil),
+              let context = CGContext(
+                data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.interpolationQuality = .high
+        context.draw(source, in: CGRect(x: 0, y: 0, width: pixels, height: pixels))
+        guard let output = context.makeImage() else { return nil }
+        let rep = NSBitmapImageRep(cgImage: output)
+        rep.size = NSSize(width: iconPointSize, height: iconPointSize)
+        return rep.representation(using: .png, properties: [:])
     }
     
     // MARK: - Provider Discovery
     
     @MainActor
     func discoverAvailableProviders() async {
+        hasDiscoveredProviders = true
+        let interval = PerfLog.begin("Share provider discovery")
         let finder = ShareServiceFinder()
 
         // Use simple test items without creating actual temp files
@@ -51,7 +93,7 @@ class QuickShareService: ObservableObject {
 
         for svc in services {
             let title = svc.title
-            let imgData = svc.image.tiffRepresentation
+            let imgData = Self.smallPNGData(from: svc.image)
             let supportsRawText = svc.canPerform(withItems: ["Test Text"])
             let provider = QuickShareProvider(id: title, imageData: imgData, supportsRawText: supportsRawText)
             if !providers.contains(provider) {
@@ -69,7 +111,9 @@ class QuickShareService: ObservableObject {
             providers.append(QuickShareProvider(id: "System Share Menu", imageData: nil, supportsRawText: true))
         }
 
+        iconCache.removeAllObjects()
         self.availableProviders = providers
+        interval.end("\(providers.count) providers, icons \(providers.compactMap(\.imageData).reduce(0) { $0 + $1.count } / 1024) KB")
 
     }
     
