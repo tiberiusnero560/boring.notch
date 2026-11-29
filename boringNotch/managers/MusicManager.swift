@@ -275,8 +275,11 @@ final class MusicManager {
             self.lastArtworkBundleIdentifier = state.bundleIdentifier
 
             if metadataChanged {
-                // Only update sneak peek if there's actual content and something changed
-                if !state.title.isEmpty && !state.artist.isEmpty && state.isPlaying {
+                // Only update sneak peek if there's actual content and something changed.
+                // `self.isPlaying` covers the brief "paused" flicker players report during a
+                // track change, which the pause debounce deliberately doesn't apply.
+                let effectivelyPlaying = state.isPlaying || self.isPlaying
+                if !state.title.isEmpty && !state.artist.isEmpty && effectivelyPlaying {
                     self.updateSneakPeek()
                 }
 

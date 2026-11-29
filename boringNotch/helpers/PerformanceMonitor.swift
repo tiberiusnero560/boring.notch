@@ -44,6 +44,33 @@ enum PerfLog {
         counters.withLock { $0[name, default: 0] += 1 }
     }
 
+    private struct Burst { var start: TimeInterval = 0; var last: TimeInterval = 0; var frames = 0 }
+    private static let bursts = OSAllocatedUnfairLock(initialState: [String: Burst]())
+
+    /// Records a rendered frame. Consecutive frames (gaps under 100 ms) form a burst; when a new
+    /// burst starts, the previous one is logged with its frame count and duration.
+    static func frame(_ name: String) {
+        guard isEnabled else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let finished: Burst? = bursts.withLock { state in
+            var burst = state[name] ?? Burst()
+            var done: Burst?
+            if burst.frames > 0 && now - burst.last > 0.1 {
+                done = burst
+                burst = Burst()
+            }
+            if burst.frames == 0 { burst.start = now }
+            burst.last = now
+            burst.frames += 1
+            state[name] = burst
+            return done
+        }
+        if let finished {
+            let ms = (finished.last - finished.start) * 1000
+            event(String(format: "Render burst %@: %d frames over %.0f ms", name, finished.frames, ms))
+        }
+    }
+
     /// Returns and resets all counters.
     static func drainCounters() -> [String: Int] {
         counters.withLock { state in

@@ -46,9 +46,20 @@ struct ContentView: View {
     @Default(.boringShelf) private var boringShelf
 
     // Shared interactive spring for movement/resizing to avoid conflicting animations
-    private let animationSpring = Animation.interactiveSpring(response: 0.38, dampingFraction: 0.8, blendDuration: 0)
-    private static let openAnimation = Animation.spring(response: 0.42, dampingFraction: 0.8, blendDuration: 0)
-    private static let closeAnimation = Animation.spring(response: 0.45, dampingFraction: 1.0, blendDuration: 0)
+    // Truncated springs: identical curves, but they stop rendering once visually settled
+    // (see TruncatedSpring) instead of drawing ~1 s of invisible sub-pixel frames.
+    private let animationSpring = Self.hoverSpring
+    private static let hoverSpring = Animation.truncatedSpring(response: 0.38, dampingFraction: 0.8)
+    private static let openAnimation = Animation.truncatedSpring(response: 0.42, dampingFraction: 0.8)
+    private static let closeAnimation = Animation.truncatedSpring(response: 0.45, dampingFraction: 1.0)
+    private static let contentTransitionAnimation = Animation.truncatedSpring(duration: 0.35)
+
+    /// Width of the open notch's content: the open notch width minus its horizontal paddings
+    /// (corner inset + 12pt on each side), i.e. what the flexible content settles at when open.
+    private var openContentWidth: CGFloat {
+        let cornerInset = cornerRadiusScaling ? cornerRadiusInsets.opened.top : cornerRadiusInsets.opened.bottom
+        return openNotchSize.width - 2 * (cornerInset + 12)
+    }
 
     private var isShadowVisible: Bool {
         (vm.notchState == .open || isHovering) && enableShadow
@@ -281,7 +292,7 @@ struct ContentView: View {
                           BoringFaceAnimation()
                        } else if vm.notchState == .open {
                            BoringHeader()
-                               .frame(height: max(24, vm.effectiveClosedNotchHeight))
+                               .frame(width: openContentWidth, height: max(24, vm.effectiveClosedNotchHeight))
                                .opacity(gestureProgress != 0 ? 1.0 - min(abs(gestureProgress) * 0.1, 0.3) : 1.0)
                        } else {
                            Rectangle().fill(.clear).frame(width: vm.closedNotchSize.width - 20, height: vm.effectiveClosedNotchHeight)
@@ -338,10 +349,13 @@ struct ContentView: View {
                         ShelfView()
                     }
                 }
+                // Fixed final width: the notch padding animates during open/close, and without this
+                // every frame proposed a new width and re-ran layout for the whole open view.
+                .frame(width: openContentWidth, alignment: .top)
                 .transition(
                     .scale(scale: 0.8, anchor: .top)
                     .combined(with: .opacity)
-                    .animation(.smooth(duration: 0.35))
+                    .animation(Self.contentTransitionAnimation)
                 )
                 .zIndex(1)
                 .allowsHitTesting(vm.notchState == .open)

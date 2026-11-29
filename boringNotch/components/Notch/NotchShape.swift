@@ -34,6 +34,9 @@ struct NotchShape: Shape {
     }
 
     func path(in rect: CGRect) -> Path {
+        // Evaluated once per rendered frame while the notch animates; counts frames per transition
+        PerfLog.count("Notch.frame")
+        PerfLog.frame("Notch")
         var path = Path()
 
         path.move(

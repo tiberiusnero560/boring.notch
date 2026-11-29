@@ -440,7 +440,41 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         setupMemoryPressureHandler()
         PerformanceMonitor.shared.start()
+        #if DEBUG
+        setupBenchmarkHooks()
+        #endif
     }
+
+    #if DEBUG
+    /// Debug-only: lets profiling scripts open/close the notch for repeatable measurements.
+    /// Post "theboringteam.boringnotch.debug.open" or ".close" as a distributed notification.
+    private func setupBenchmarkHooks() {
+        let center = DistributedNotificationCenter.default()
+        center.addObserver(forName: Notification.Name("theboringteam.boringnotch.debug.open"), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                withAnimation(.truncatedSpring(response: 0.38, dampingFraction: 0.8)) {
+                    self.vm.open()
+                }
+            }
+        }
+        center.addObserver(forName: Notification.Name("theboringteam.boringnotch.debug.close"), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.vm.close()
+            }
+        }
+        center.addObserver(forName: Notification.Name("theboringteam.boringnotch.debug.settings"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                SettingsWindowController.shared.showWindow()
+            }
+        }
+        center.addObserver(forName: Notification.Name("theboringteam.boringnotch.debug.settingsclose"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                SettingsWindowController.shared.window?.performClose(nil)
+            }
+        }
+    }
+    #endif
 
     /// Flush caches when the system is under memory pressure; they're all rebuildable.
     private func setupMemoryPressureHandler() {
