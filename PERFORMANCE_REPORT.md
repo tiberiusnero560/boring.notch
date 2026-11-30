@@ -471,3 +471,62 @@ Add `OSSignposter` intervals around: `updateFromPlaybackState`, artwork decode, 
 | `components/Settings/SettingsWindowController.swift` | 62 | Hosting view retained forever |
 | `managers/BatteryActivityManager.swift` | 175-190 | 1 s serial delay per event |
 | `MediaControllers/YouTube Music Controller/YouTubeMusicController.swift` | 325 | 2 s polling fallback |
+
+---
+
+## Appendix B: Feature baseline: widgets and the hardware monitor (2026-11-29)
+
+Measured on an M5 Pro, Debug build, with the `[Perf]` monitor and `/tmp/bn-bench` hooks. Debug-only
+perf logging is included in these numbers (about 0.05% while the notch is open).
+
+| Scenario | CPU | Wakeups | Memory |
+|---|---|---|---|
+| Closed, idle (no stats) | 0.016% | ~0.3/s | ~36–43 MB |
+| Closed with opt-in hardware stats (5 s interval) | 0.05% (+0.034%) | 0.3–0.6/s | no change |
+| Open on Home, steady | 0.20% | ~3/s | +3 MB while open |
+| Open on Hardware widget, steady (2 s interval) | 0.43% (~7.6 ms per update) | ~2–3/s | no measurable change |
+
+Per-sample read costs: CPU and memory ~0, network ~0.35 ms, power (battery telemetry `SystemLoad`)
+~0.15 ms. Temperature runs in the XPC helper on a rotating subset of 3 of the 42 die sensors, plus
+the battery every third read: ~2–3 ms every 5 s, compared with 79 ms to read all 76 sensors.
+
+Design rules that keep it cheap:
+- **Sampling only runs while it's on screen.** Clients are reference counted (open widget, or the
+  closed-notch stats), and there is no timer when neither is attached.
+- **Memory stays fixed.** History is fixed 60-sample ring buffers (~1.5 KB), and no charting
+  framework is used. Sparklines are one `Path` each.
+- **Tiles have fixed sizes**, computed from the known content width. Flexible frames plus
+  `minimumScaleFactor` had cost about 3.6 ms of layout per update.
+- **The swipe monitor only exists while the notch is open.** It changes one page per gesture with a
+  transform-only transition, with no interactive tracking.
+
+---
+
+## Appendix C: Windhawk-parity features (2026-11-29)
+
+Same setup as Appendix B (M5 Pro, Debug build). "All opt-in features on" means privacy indicators,
+idle clock, closed-notch lyrics, weather widget, Bluetooth batteries and quick lookup all enabled.
+
+| Scenario | CPU | Memory |
+|---|---|---|
+| Closed, idle, all opt-in features on (60 s) | 0.033% (same as the baseline) | 35.1 MB |
+| Weather fetch (Open-Meteo) | 90 ms, ~800 bytes, at most every 30 min while shown | cache ~200 bytes |
+| Lyrics web fetch (first play) | 390 ms, then served from the disk cache | cache capped at 25 MB by default |
+| Quick lookup panel | — | +1.5 MB while open; released on close (~0.9 MB one-time text-system setup stays) |
+
+How each feature stays cheap:
+- **Privacy dots:** CoreMediaIO and CoreAudio "running somewhere" listeners, registered only while
+  the setting is on. No polling. The dots are static, not pulsing, so no animation runs during calls.
+- **Idle clock:** a `.periodic` timeline aligned to the start of the minute, so it ticks once a
+  minute. "Show seconds" ticks every second and costs a little more energy.
+- **Closed-notch lyrics:** reuses `LyricsSchedule`, which only ticks when a new line begins.
+  Enabling it means lyrics are fetched on track change instead of waiting for the notch to open.
+- **Weather:** fetched only when the widget appears and the data is older than 30 minutes. No
+  timers. The "updated" time is static text, not a live relative time.
+- **Bluetooth batteries:** read through the XPC helper only when the open notch appears, at most
+  once a minute.
+- **Quick lookup:** the panel and its SwiftUI tree are created on the hotkey and destroyed on close.
+  The global hotkey is only registered while the feature is enabled. Definitions are offline;
+  Wikipedia is only queried on request.
+- **Themes:** solid colours cost nothing. The translucent option uses a live material blur, which
+  costs GPU whenever content behind the notch changes, so it is opt-in and off by default.

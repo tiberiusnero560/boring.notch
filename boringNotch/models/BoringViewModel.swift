@@ -214,7 +214,11 @@ class BoringViewModel: NSObject, ObservableObject {
 
         // Set the current view to shelf if it contains files and the user enables openShelfByDefault
         // Otherwise, if the user has not enabled openLastShelfByDefault, set the view to home
-    if !ShelfStateViewModel.shared.isEmpty && Defaults[.openShelfByDefault] {
+        let keepsHardwareStats = Defaults[.hardwareClosedStats] && coordinator.openLastTabByDefault
+            && coordinator.currentView == .hardware
+        if keepsHardwareStats {
+            // Stay on Hardware so the closed notch keeps showing its stats
+        } else if !ShelfStateViewModel.shared.isEmpty && Defaults[.openShelfByDefault] {
             coordinator.currentView = .shelf
         } else if !coordinator.openLastTabByDefault {
             coordinator.currentView = .home

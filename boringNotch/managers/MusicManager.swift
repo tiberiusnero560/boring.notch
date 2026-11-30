@@ -426,7 +426,7 @@ final class MusicManager {
         currentLyrics = ""
         syncedLyrics = []
 
-        guard Defaults[.enableLyrics], !title.isEmpty else {
+        guard Defaults[.enableLyrics] || Defaults[.showClosedLyrics], !title.isEmpty else {
             pendingLyricsRequest = nil
             isFetchingLyrics = false
             return
@@ -435,7 +435,7 @@ final class MusicManager {
         pendingLyricsRequest = (bundleIdentifier, title, artist)
         // Show the loading state until the fetch actually runs
         isFetchingLyrics = true
-        if isNotchExpanded {
+        if isNotchExpanded || Defaults[.showClosedLyrics] {
             fetchPendingLyricsIfNeeded()
         } else {
             PerfLog.event("Lyrics: deferred until notch opens")
@@ -453,7 +453,7 @@ final class MusicManager {
 
     @MainActor
     private func fetchLyricsIfAvailable(bundleIdentifier: String?, title: String, artist: String) -> Task<Void, Never>? {
-        guard Defaults[.enableLyrics], !title.isEmpty else {
+        guard Defaults[.enableLyrics] || Defaults[.showClosedLyrics], !title.isEmpty else {
             self.isFetchingLyrics = false
             self.currentLyrics = ""
             return nil
@@ -523,6 +523,12 @@ final class MusicManager {
 
     @MainActor
     private func fetchLyricsFromWeb(title: String, artist: String) async {
+        if let cached = await LyricsCache.load(title: title, artist: artist) {
+            guard !Task.isCancelled else { return }
+            PerfLog.event("Lyrics: loaded from disk cache")
+            applyLyrics(plain: cached.plain, synced: cached.synced)
+            return
+        }
         let interval = PerfLog.begin("Lyrics web fetch")
         defer { interval.end("lines=\(syncedLyrics.count) chars=\(currentLyrics.count)") }
         let cleanTitle = normalizedQuery(title)
@@ -555,14 +561,8 @@ final class MusicManager {
                 // Prefer plain lyrics (syncedLyrics may also be present)
                 let plain = (first["plainLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let synced = (first["syncedLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let resolved = plain.isEmpty ? synced : plain
-                self.currentLyrics = resolved
-                self.isFetchingLyrics = false
-                if !synced.isEmpty {
-                    self.syncedLyrics = self.parseLRC(synced)
-                } else {
-                    self.syncedLyrics = []
-                }
+                applyLyrics(plain: plain, synced: synced)
+                LyricsCache.store(title: title, artist: artist, plain: plain, synced: synced)
             } else {
                 self.currentLyrics = ""
                 self.isFetchingLyrics = false
@@ -573,6 +573,19 @@ final class MusicManager {
             self.isFetchingLyrics = false
             self.syncedLyrics = []
         }
+    }
+
+    private func applyLyrics(plain: String, synced: String) {
+        self.currentLyrics = plain.isEmpty ? synced : plain
+        self.isFetchingLyrics = false
+        self.syncedLyrics = synced.isEmpty ? [] : self.parseLRC(synced)
+    }
+
+    /// Seconds to shift lyric timing: user offset, or the Bluetooth offset when audio goes to a
+    /// Bluetooth device (checked when the lyric schedule is rebuilt, not per frame).
+    var lyricsOffset: Double {
+        let ms = AudioOutputInfo.isBluetoothOutput() ? Defaults[.lyricsBluetoothOffsetMs] : Defaults[.lyricsOffsetMs]
+        return Double(ms) / 1000
     }
 
     // MARK: - Synced lyrics helpers

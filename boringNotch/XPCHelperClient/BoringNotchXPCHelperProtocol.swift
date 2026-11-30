@@ -20,5 +20,10 @@ import Foundation
     func isScreenBrightnessAvailable(with reply: @escaping (Bool) -> Void)
     func currentScreenBrightness(with reply: @escaping (NSNumber?) -> Void)
     func setScreenBrightness(_ value: Float, with reply: @escaping (Bool) -> Void)
+    // Temperature sensors (requires the unsandboxed helper). Reply keys: "soc", "battery" (°C, NSNumber)
+    func readTemperatures(with reply: @escaping (NSDictionary?) -> Void)
+    // Connected Bluetooth device batteries. Array of dictionaries: "name" (String),
+    // "kind" (String: headphones/keyboard/mouse/trackpad/other), "percent", "left", "right", "case" (NSNumber 0-100)
+    func readBluetoothBatteries(with reply: @escaping (NSArray?) -> Void)
 }
 

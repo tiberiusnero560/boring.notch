@@ -195,13 +195,57 @@ struct CalendarView: View {
     @State private var selectedDate = Date()
     /// Debounces fetches while the date wheel is scrolling; only the settled date is fetched.
     @State private var dateFetchTask: Task<Void, Never>?
+    @Default(.calendarShowsMonth) private var showsMonth
 
     var body: some View {
         let _ = PerfLog.count("CalendarView.body")
+        Group {
+            if showsMonth {
+                MonthGridView(selectedDate: selectedDate) { date in
+                    // Picking a day returns to the week view on that day's events
+                    selectedDate = date
+                    withAnimation(.smooth(duration: 0.2)) { showsMonth = false }
+                } onTitleTap: {
+                    withAnimation(.smooth(duration: 0.2)) { showsMonth = false }
+                }
+            } else {
+                weekView
+            }
+        }
+        .frame(height: 120)
+        .onChange(of: selectedDate) {
+            dateFetchTask?.cancel()
+            let date = selectedDate
+            dateFetchTask = Task {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard !Task.isCancelled else { return }
+                await calendarManager.updateCurrentDate(date)
+            }
+        }
+        // The calendar view is created on every open, so onAppear covers opening. (A separate
+        // onChange(of: notchState) used to re-query on both open and close.)
+        .onAppear {
+            Task {
+                let now = Date.now
+                // Only move the selection if the day actually changed; setting it to a new
+                // instant on the same day triggered another fetch via onChange(of: selectedDate).
+                if !Calendar.current.isDate(selectedDate, inSameDayAs: now) {
+                    selectedDate = now
+                }
+                await calendarManager.updateCurrentDate(now)
+            }
+        }
+    }
+
+    private var weekView: some View {
         VStack(spacing: 0) {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading) {
                     Text(selectedDate.formatted(.dateTime.month(.abbreviated)))
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            withAnimation(.smooth(duration: 0.2)) { showsMonth = true }
+                        }
                         .font(.title3)
                         .fontWeight(.semibold)
                         .foregroundColor(.white)
@@ -238,29 +282,82 @@ struct CalendarView: View {
             }
         }
         .listRowBackground(Color.clear)
-        .frame(height: 120)
-        .onChange(of: selectedDate) {
-            dateFetchTask?.cancel()
-            let date = selectedDate
-            dateFetchTask = Task {
-                try? await Task.sleep(for: .milliseconds(200))
-                guard !Task.isCancelled else { return }
-                await calendarManager.updateCurrentDate(date)
-            }
-        }
-        // The calendar view is created on every open, so onAppear covers opening. (A separate
-        // onChange(of: notchState) used to re-query on both open and close.)
-        .onAppear {
-            Task {
-                let now = Date.now
-                // Only move the selection if the day actually changed; setting it to a new
-                // instant on the same day triggered another fetch via onChange(of: selectedDate).
-                if !Calendar.current.isDate(selectedDate, inSameDayAs: now) {
-                    selectedDate = now
+    }
+}
+
+/// Month grid: 6×7 days, today in the accent colour, honours the locale's first weekday.
+/// Plain stacks of Text (no lazy containers or scroll views); computed once per render.
+struct MonthGridView: View {
+    let selectedDate: Date
+    let onPick: (Date) -> Void
+    let onTitleTap: () -> Void
+
+    private static let titleFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.setLocalizedDateFormatFromTemplate("MMMM yyyy")
+        return formatter
+    }()
+
+    var body: some View {
+        let calendar = Calendar.current
+        let days = Self.gridDays(for: selectedDate, calendar: calendar)
+        let symbols = Self.weekdaySymbols(calendar: calendar)
+        let month = calendar.component(.month, from: selectedDate)
+
+        VStack(alignment: .leading, spacing: 2) {
+            Text(Self.titleFormatter.string(from: selectedDate))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onTitleTap)
+            HStack(spacing: 0) {
+                ForEach(0..<7, id: \.self) { index in
+                    Text(symbols[index])
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.gray)
+                        .frame(maxWidth: .infinity)
                 }
-                await calendarManager.updateCurrentDate(now)
+            }
+            ForEach(0..<6, id: \.self) { row in
+                HStack(spacing: 0) {
+                    ForEach(0..<7, id: \.self) { column in
+                        dayCell(days[row * 7 + column], calendar: calendar, month: month)
+                    }
+                }
             }
         }
+    }
+
+    private func dayCell(_ date: Date, calendar: Calendar, month: Int) -> some View {
+        let isToday = calendar.isDateInToday(date)
+        let inMonth = calendar.component(.month, from: date) == month
+        return Text("\(calendar.component(.day, from: date))")
+            .font(.system(size: 10, weight: isToday ? .bold : .regular))
+            .monospacedDigit()
+            .foregroundStyle(isToday ? .white : (inMonth ? Color(white: 0.85) : Color(white: 0.35)))
+            .frame(maxWidth: .infinity, minHeight: 13)
+            .background {
+                if isToday {
+                    Circle().fill(Color.effectiveAccent).frame(width: 15, height: 15)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { onPick(date) }
+    }
+
+    /// 42 dates starting on the locale's first weekday on or before the 1st of the month.
+    private static func gridDays(for date: Date, calendar: Calendar) -> [Date] {
+        guard let monthStart = calendar.dateInterval(of: .month, for: date)?.start else { return [] }
+        let weekday = calendar.component(.weekday, from: monthStart)
+        let leading = (weekday - calendar.firstWeekday + 7) % 7
+        guard let gridStart = calendar.date(byAdding: .day, value: -leading, to: monthStart) else { return [] }
+        return (0..<42).compactMap { calendar.date(byAdding: .day, value: $0, to: gridStart) }
+    }
+
+    private static func weekdaySymbols(calendar: Calendar) -> [String] {
+        let symbols = calendar.veryShortStandaloneWeekdaySymbols
+        let first = calendar.firstWeekday - 1
+        return Array(symbols[first...] + symbols[..<first])
     }
 }
 

@@ -52,6 +52,46 @@ enum MediaControllerType: String, CaseIterable, Identifiable, Defaults.Serializa
 }
 
 // Sneak peek styles for selection in settings
+/// Open-notch background presets.
+enum NotchTheme: String, CaseIterable, Identifiable, Defaults.Serializable {
+    case obsidian = "Obsidian"
+    case graphite = "Graphite"
+    case slate = "Slate"
+    case nord = "Nord"
+    case evergreen = "Evergreen"
+    case espresso = "Espresso"
+    case plum = "Plum"
+    var id: String { rawValue }
+
+    var color: Color {
+        switch self {
+        case .obsidian: return .black
+        case .graphite: return Color(red: 0.11, green: 0.11, blue: 0.12)
+        case .slate: return Color(red: 0.12, green: 0.14, blue: 0.18)
+        case .nord: return Color(red: 0.18, green: 0.20, blue: 0.25)
+        case .evergreen: return Color(red: 0.08, green: 0.15, blue: 0.12)
+        case .espresso: return Color(red: 0.17, green: 0.12, blue: 0.10)
+        case .plum: return Color(red: 0.17, green: 0.10, blue: 0.18)
+        }
+    }
+}
+
+enum TemperatureUnit: String, CaseIterable, Identifiable, Defaults.Serializable {
+    case celsius = "°C"
+    case fahrenheit = "°F"
+    var id: String { rawValue }
+}
+
+/// Metrics the hardware monitor can show (also used for the closed-notch slots).
+enum HardwareMetric: String, CaseIterable, Identifiable, Defaults.Serializable {
+    case cpu = "CPU"
+    case memory = "Memory"
+    case network = "Network"
+    case temperature = "Temperature"
+    case power = "Power"
+    var id: String { rawValue }
+}
+
 enum SneakPeekStyle: String, CaseIterable, Identifiable, Defaults.Serializable {
     case standard = "Default"
     case inline = "Inline"
@@ -162,6 +202,77 @@ extension Defaults.Keys {
     // Option key modifier behaviour for media keys
     static let optionKeyAction = Key<OptionKeyAction>("optionKeyAction", default: OptionKeyAction.openSettings)
     
+    // MARK: Widgets
+    /// Last open widget, restored at launch when "Remember last tab" is on
+    static let lastNotchView = Key<NotchViews>("lastNotchView", default: .home)
+
+    // MARK: Theme
+    /// Background of the open notch (the closed notch always stays black to match the hardware)
+    static let notchTheme = Key<NotchTheme>("notchTheme", default: .obsidian)
+    /// Blurred, translucent open-notch background. Costs GPU: the blur is re-rendered whenever
+    /// content behind the notch changes. Mainly for displays without a notch.
+    static let notchTranslucent = Key<Bool>("notchTranslucent", default: false)
+
+    // MARK: Quick lookup
+    static let enableQuickLookup = Key<Bool>("enableQuickLookup", default: false)
+
+    // MARK: Bluetooth
+    /// Battery levels of connected Bluetooth devices in the open notch header
+    static let showBluetoothBattery = Key<Bool>("showBluetoothBattery", default: false)
+
+    // MARK: Calendar
+    /// Month grid instead of the week wheel + event list
+    static let calendarShowsMonth = Key<Bool>("calendarShowsMonth", default: false)
+
+    // MARK: Lyrics
+    /// Show the current synced lyric line below the closed notch while music plays
+    static let showClosedLyrics = Key<Bool>("showClosedLyrics", default: false)
+    /// Lyric timing offset in milliseconds (positive = lyrics earlier)
+    static let lyricsOffsetMs = Key<Int>("lyricsOffsetMs", default: 0)
+    /// Separate offset used automatically when audio plays through Bluetooth (adds latency)
+    static let lyricsBluetoothOffsetMs = Key<Int>("lyricsBluetoothOffsetMs", default: 200)
+    /// Disk cache limit for fetched lyrics; 0 = off
+    static let lyricsCacheLimitMB = Key<Int>("lyricsCacheLimitMB", default: 25)
+
+    // MARK: Idle view (closed notch clock)
+    static let showClosedClock = Key<Bool>("showClosedClock", default: false)
+    static let clockUses24Hour = Key<Bool>("clockUses24Hour", default: false)
+    static let clockShowsSeconds = Key<Bool>("clockShowsSeconds", default: false)
+    static let clockShowsBattery = Key<Bool>("clockShowsBattery", default: true)
+    /// Page dots in the open notch header when the tab bar is hidden
+    static let showPageDots = Key<Bool>("showPageDots", default: true)
+
+    // MARK: Privacy indicators
+    /// Green (camera) / orange (microphone) dots on the closed notch while any app uses them
+    static let showPrivacyIndicators = Key<Bool>("showPrivacyIndicators", default: false)
+
+    // MARK: Weather widget
+    static let showWeatherWidget = Key<Bool>("showWeatherWidget", default: false)
+    static let weatherCity = Key<String>("weatherCity", default: "")
+    static let weatherLocationName = Key<String>("weatherLocationName", default: "")
+    static let weatherLatitude = Key<Double?>("weatherLatitude", default: nil)
+    static let weatherLongitude = Key<Double?>("weatherLongitude", default: nil)
+    /// The city prompt is shown at most once, ever
+    static let weatherCityPromptShown = Key<Bool>("weatherCityPromptShown", default: false)
+    static let weatherCache = Key<Data?>("weatherCache", default: nil)
+
+    // MARK: Hardware monitor widget
+    static let showHardwareWidget = Key<Bool>("showHardwareWidget", default: false)
+    static let hardwareShowCPU = Key<Bool>("hardwareShowCPU", default: true)
+    static let hardwareShowMemory = Key<Bool>("hardwareShowMemory", default: true)
+    static let hardwareShowNetwork = Key<Bool>("hardwareShowNetwork", default: true)
+    static let hardwareShowTemperature = Key<Bool>("hardwareShowTemperature", default: true)
+    static let hardwareShowPower = Key<Bool>("hardwareShowPower", default: true)
+    /// Seconds between samples while the Hardware widget is visible
+    static let hardwareSampleInterval = Key<Double>("hardwareSampleInterval", default: 2)
+    static let temperatureUnit = Key<TemperatureUnit>("temperatureUnit", default: .celsius)
+    /// Opt-in: keep showing compact stats in the closed notch when Hardware was the last widget
+    static let hardwareClosedStats = Key<Bool>("hardwareClosedStats", default: false)
+    /// Seconds between samples for the closed-notch stats (kept slow to save energy)
+    static let hardwareClosedInterval = Key<Double>("hardwareClosedInterval", default: 5)
+    static let hardwareClosedLeftMetric = Key<HardwareMetric>("hardwareClosedLeftMetric", default: .cpu)
+    static let hardwareClosedRightMetric = Key<HardwareMetric>("hardwareClosedRightMetric", default: .temperature)
+
     // MARK: Shelf
     static let boringShelf = Key<Bool>("boringShelf", default: true)
     static let openShelfByDefault = Key<Bool>("openShelfByDefault", default: true)

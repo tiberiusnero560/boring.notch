@@ -115,16 +115,18 @@ class WebcamManager: NSObject, ObservableObject {
     
     /// Checks if any camera devices are available and sets up capture session if needed
     func checkCameraAvailability() {
-        let availableDevices = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.external, .builtInWideAngleCamera],
-            mediaType: .video,
-            position: .unspecified
-        ).devices
-        
-        let hasAvailableDevices = !availableDevices.isEmpty
-        
-        DispatchQueue.main.async {
-            self.cameraAvailable = hasAvailableDevices
+        // Device discovery takes ~10 ms; run it on the session queue instead of the main thread
+        // (this is called when the webcam view appears, i.e. during the open animation).
+        sessionQueue.async { [weak self] in
+            let hasAvailableDevices = !AVCaptureDevice.DiscoverySession(
+                deviceTypes: [.external, .builtInWideAngleCamera],
+                mediaType: .video,
+                position: .unspecified
+            ).devices.isEmpty
+
+            DispatchQueue.main.async {
+                self?.cameraAvailable = hasAvailableDevices
+            }
         }
     }
     

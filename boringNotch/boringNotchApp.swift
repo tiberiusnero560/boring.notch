@@ -68,6 +68,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowScreenDidChangeObserver: Any?
     private var dragDetectors: [String: DragDetector] = [:] // UUID -> DragDetector
     private var memoryPressureSource: DispatchSourceMemoryPressure?
+    private var privacyIndicatorObserver: Defaults.Observation?
+    private var quickLookupObserver: Defaults.Observation?
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         return false
@@ -250,7 +252,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 .environmentObject(viewModel)
         )
 
-        window.orderFrontRegardless()
+        // Respect "Hide notch" for windows created while hidden (e.g. a display was connected)
+        if !coordinator.notchHidden {
+            window.orderFrontRegardless()
+        }
         NotchSpaceManager.shared.notchSpace.windows.insert(window)
 
         // Observe when the window's screen changes so we can update drag detectors
@@ -366,6 +371,44 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        KeyboardShortcuts.onKeyDown(for: .quickLookup) {
+            MainActor.assumeIsolated {
+                QuickLookupController.shared.toggle()
+            }
+        }
+        // Only hold the global hotkey while the feature is enabled, so it doesn't swallow the
+        // key combination from other apps when unused
+        func applyQuickLookupHotkey(_ enabled: Bool) {
+            if enabled { KeyboardShortcuts.enable(.quickLookup) } else { KeyboardShortcuts.disable(.quickLookup) }
+        }
+        applyQuickLookupHotkey(Defaults[.enableQuickLookup])
+        quickLookupObserver = Defaults.observe(.enableQuickLookup, options: []) { change in
+            Task { @MainActor in applyQuickLookupHotkey(change.newValue) }
+        }
+
+        KeyboardShortcuts.onKeyDown(for: .toggleNotchHidden) { [weak self] in
+            guard let self else { return }
+            self.coordinator.setNotchHidden(!self.coordinator.notchHidden)
+        }
+
+        // Hidden: order every notch window out so nothing renders; shown: bring them back
+        NotificationCenter.default.addObserver(
+            forName: Notification.Name.notchHiddenChanged, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let hidden = self.coordinator.notchHidden
+                if hidden {
+                    self.vm.close()
+                    self.viewModels.values.forEach { $0.close() }
+                }
+                let all = Array(self.windows.values) + [self.window].compactMap { $0 }
+                for window in all {
+                    if hidden { window.orderOut(nil) } else { window.orderFrontRegardless() }
+                }
+            }
+        }
+
         KeyboardShortcuts.onKeyDown(for: .toggleNotchOpen) { [weak self] in
             Task { [weak self] in
                 guard let self = self else { return }
@@ -405,6 +448,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     self.closeNotchTask = task
                 case .open:
                     await MainActor.run {
+                        self.coordinator.pinnedOpen = false
                         viewModel.close()
                     }
                 }
@@ -440,6 +484,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         setupMemoryPressureHandler()
         PerformanceMonitor.shared.start()
+        // Event-driven listeners; only registered while the setting is on
+        PrivacyIndicatorMonitor.shared.update(enabled: Defaults[.showPrivacyIndicators])
+        privacyIndicatorObserver = Defaults.observe(.showPrivacyIndicators) { change in
+            Task { @MainActor in PrivacyIndicatorMonitor.shared.update(enabled: change.newValue) }
+        }
         #if DEBUG
         setupBenchmarkHooks()
         #endif
@@ -461,6 +510,60 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         center.addObserver(forName: Notification.Name("theboringteam.boringnotch.debug.close"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.vm.close()
+            }
+        }
+        center.addObserver(forName: Notification.Name("theboringteam.boringnotch.debug.hardware"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                Defaults[.showHardwareWidget] = true
+                BoringViewCoordinator.shared.selectWidget(.hardware)
+            }
+        }
+        // Temporarily enable closed-notch stats for measurement; "closedstats-off" restores the user's settings
+        var savedClosedStats: (stats: Bool, rememberTab: Bool)?
+        center.addObserver(forName: Notification.Name("theboringteam.boringnotch.debug.closedstats-on"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                savedClosedStats = (Defaults[.hardwareClosedStats], BoringViewCoordinator.shared.openLastTabByDefault)
+                Defaults[.hardwareClosedStats] = true
+                BoringViewCoordinator.shared.openLastTabByDefault = true
+            }
+        }
+        center.addObserver(forName: Notification.Name("theboringteam.boringnotch.debug.closedstats-off"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                guard let saved = savedClosedStats else { return }
+                Defaults[.hardwareClosedStats] = saved.stats
+                BoringViewCoordinator.shared.openLastTabByDefault = saved.rememberTab
+                savedClosedStats = nil
+            }
+        }
+        // Temporarily enable the opt-in features for measurement; "features-off" restores settings
+        var savedFeatures: [String: Bool]?
+        let featureKeys: [Defaults.Key<Bool>] = [.showPrivacyIndicators, .showClosedClock, .showClosedLyrics,
+                                                 .showWeatherWidget, .showBluetoothBattery, .enableQuickLookup]
+        center.addObserver(forName: Notification.Name("theboringteam.boringnotch.debug.features-on"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                savedFeatures = Dictionary(uniqueKeysWithValues: featureKeys.map { ($0.name, Defaults[$0]) })
+                featureKeys.forEach { Defaults[$0] = true }
+                if Defaults[.weatherLatitude] == nil {
+                    Task { _ = await WeatherService.shared.setCity("London") }
+                }
+            }
+        }
+        center.addObserver(forName: Notification.Name("theboringteam.boringnotch.debug.features-off"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                guard let saved = savedFeatures else { return }
+                featureKeys.forEach { Defaults[$0] = saved[$0.name] ?? false }
+                savedFeatures = nil
+            }
+        }
+        center.addObserver(forName: Notification.Name("theboringteam.boringnotch.debug.weather"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { BoringViewCoordinator.shared.selectWidget(.weather) }
+        }
+        center.addObserver(forName: Notification.Name("theboringteam.boringnotch.debug.lookup"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { QuickLookupController.shared.toggle() }
+        }
+        center.addObserver(forName: Notification.Name("theboringteam.boringnotch.debug.home"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                BoringViewCoordinator.shared.selectWidget(.home)
             }
         }
         center.addObserver(forName: Notification.Name("theboringteam.boringnotch.debug.settings"), object: nil, queue: .main) { _ in
@@ -665,6 +768,7 @@ extension Notification.Name {
     static let showOnAllDisplaysChanged = Notification.Name("showOnAllDisplaysChanged")
     static let automaticallySwitchDisplayChanged = Notification.Name("automaticallySwitchDisplayChanged")
     static let expandedDragDetectionChanged = Notification.Name("expandedDragDetectionChanged")
+    static let notchHiddenChanged = Notification.Name("notchHiddenChanged")
 }
 
 extension CGRect: @retroactive Hashable {

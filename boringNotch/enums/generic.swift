@@ -24,9 +24,26 @@ public enum NotchState {
     case open
 }
 
-public enum NotchViews {
+/// The pages ("widgets") of the open notch, in display order.
+public enum NotchViews: String, CaseIterable, Defaults.Serializable {
     case home
     case shelf
+    case weather
+    case hardware
+
+    /// Widgets the user has enabled, in display order. Home is always available.
+    static var enabled: [NotchViews] {
+        allCases.filter(\.isEnabled)
+    }
+
+    var isEnabled: Bool {
+        switch self {
+        case .home: return true
+        case .shelf: return Defaults[.boringShelf]
+        case .weather: return Defaults[.showWeatherWidget]
+        case .hardware: return Defaults[.showHardwareWidget]
+        }
+    }
 }
 
 enum SettingsEnum {

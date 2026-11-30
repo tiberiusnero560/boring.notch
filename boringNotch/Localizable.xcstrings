@@ -901,6 +901,9 @@
         }
       }
     },
+    "%lld ms" : {
+
+    },
     "%lld%%" : {
       "localizations" : {
         "ar" : {
@@ -1300,6 +1303,33 @@
           }
         }
       }
+    },
+    "1 second" : {
+
+    },
+    "2 seconds" : {
+
+    },
+    "5 seconds" : {
+
+    },
+    "10 MB" : {
+
+    },
+    "10 seconds" : {
+
+    },
+    "24-hour time" : {
+
+    },
+    "25 MB" : {
+
+    },
+    "100 MB" : {
+
+    },
+    "A green dot (camera) or orange dot (microphone) appears beside the closed notch while any app is using them. Uses system notifications, with no polling." : {
+
     },
     "About" : {
       "localizations" : {
@@ -3602,6 +3632,12 @@
         }
       }
     },
+    "Bluetooth" : {
+
+    },
+    "Bluetooth audio offset" : {
+
+    },
     "Boost your productivity with Clipboard Manager" : {
       "localizations" : {
         "ar" : {
@@ -5002,6 +5038,9 @@
         }
       }
     },
+    "Choose metrics in Settings → Widgets" : {
+
+    },
     "Choose which service to use when sharing files from the shelf. Click the shelf button to select files, or drag files onto it to share immediately." : {
       "localizations" : {
         "ar" : {
@@ -5202,6 +5241,12 @@
         }
       }
     },
+    "City" : {
+
+    },
+    "Clear lyrics cache" : {
+
+    },
     "Clear slot" : {
       "localizations" : {
         "ar" : {
@@ -5301,6 +5346,9 @@
           }
         }
       }
+    },
+    "Clock When Idle" : {
+
     },
     "Close" : {
       "localizations" : {
@@ -5501,6 +5549,9 @@
           }
         }
       }
+    },
+    "Closed notch" : {
+
     },
     "Closed Notch" : {
       "localizations" : {
@@ -6201,6 +6252,12 @@
           }
         }
       }
+    },
+    "Couldn't find that city. Try adding the country, e.g. \"Paris, France\"." : {
+
+    },
+    "CPU usage" : {
+
     },
     "Currently selected: %@" : {
       "localizations" : {
@@ -7906,6 +7963,9 @@
         }
       }
     },
+    "e.g. London" : {
+
+    },
     "Easily copy, store, and manage your most-used content. Upgrade now for advanced features like multi-item storage and quick access!" : {
       "localizations" : {
         "ar" : {
@@ -9106,6 +9166,9 @@
           }
         }
       }
+    },
+    "Enter your city for the weather widget. You can change it later here in Settings → Widgets." : {
+
     },
     "Expanded drag detection area" : {
       "localizations" : {
@@ -10408,6 +10471,15 @@
         }
       }
     },
+    "Hardware monitor" : {
+
+    },
+    "Hardware Stats When Closed" : {
+
+    },
+    "Hide / Show Notch:" : {
+
+    },
     "Hide all-day events" : {
       "localizations" : {
         "ar" : {
@@ -10908,6 +10980,9 @@
         }
       }
     },
+    "Hide Notch" : {
+
+    },
     "Hide title bar" : {
       "localizations" : {
         "ar" : {
@@ -11207,6 +11282,9 @@
           }
         }
       }
+    },
+    "Home (music & calendar)" : {
+
     },
     "Hover delay" : {
       "localizations" : {
@@ -11607,6 +11685,9 @@
           }
         }
       }
+    },
+    "Idle view" : {
+
     },
     "In progress" : {
       "localizations" : {
@@ -12009,6 +12090,21 @@
         }
       }
     },
+    "Left side" : {
+
+    },
+    "Loading weather…" : {
+
+    },
+    "Loading…" : {
+
+    },
+    "Look up a word or phrase" : {
+
+    },
+    "Looking up…" : {
+
+    },
     "Lottie JSON URL" : {
       "localizations" : {
         "ar" : {
@@ -12308,6 +12404,15 @@
           }
         }
       }
+    },
+    "Lyrics cache" : {
+
+    },
+    "Lyrics on Closed Notch" : {
+
+    },
+    "Lyrics sync offset" : {
+
     },
     "Made with 🫶🏻 by not so boring not.people" : {
       "localizations" : {
@@ -13609,6 +13714,9 @@
         }
       }
     },
+    "Memory" : {
+
+    },
     "Mic %@" : {
       "localizations" : {
         "ar" : {
@@ -14009,6 +14117,9 @@
         }
       }
     },
+    "Music Live Activity" : {
+
+    },
     "Music Source" : {
       "localizations" : {
         "ar" : {
@@ -14408,6 +14519,9 @@
           }
         }
       }
+    },
+    "Network" : {
+
     },
     "Never hide" : {
       "localizations" : {
@@ -15010,6 +15124,9 @@
         }
       }
     },
+    "Not now" : {
+
+    },
     "Not Now" : {
       "localizations" : {
         "ar" : {
@@ -15510,6 +15627,9 @@
         }
       }
     },
+    "Off" : {
+
+    },
     "Open Calendar Settings" : {
       "localizations" : {
         "ar" : {
@@ -15809,6 +15929,9 @@
           }
         }
       }
+    },
+    "Open notch theme" : {
+
     },
     "Open Reminder Settings" : {
       "localizations" : {
@@ -16210,6 +16333,9 @@
         }
       }
     },
+    "Pin Open" : {
+
+    },
     "Plugged In" : {
       "localizations" : {
         "ar" : {
@@ -16309,6 +16435,9 @@
           }
         }
       }
+    },
+    "Power draw" : {
+
     },
     "Preferred display" : {
       "localizations" : {
@@ -16410,6 +16539,15 @@
         }
       }
     },
+    "Press %@ to look up a word or phrase. Definitions come from the macOS dictionary, offline; Wikipedia is only queried when you ask. Change the shortcut in Settings → Shortcuts." : {
+
+    },
+    "Press Return to look up. Definitions come from the macOS dictionary, offline. Press Esc to close." : {
+
+    },
+    "Privacy indicators" : {
+
+    },
     "Progress bar style" : {
       "localizations" : {
         "ar" : {
@@ -16509,6 +16647,12 @@
           }
         }
       }
+    },
+    "Quick lookup" : {
+
+    },
+    "Quick Lookup:" : {
+
     },
     "Quick Share" : {
       "localizations" : {
@@ -16909,6 +17053,9 @@
           }
         }
       }
+    },
+    "Recent" : {
+
     },
     "Release name" : {
       "localizations" : {
@@ -18011,6 +18158,9 @@
         }
       }
     },
+    "Right side" : {
+
+    },
     "Running" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -18111,6 +18261,9 @@
           }
         }
       }
+    },
+    "Search Wikipedia" : {
+
     },
     "Select the music source you want to use. You can change this later in the app settings." : {
       "localizations" : {
@@ -18412,6 +18565,12 @@
         }
       }
     },
+    "Set" : {
+
+    },
+    "Set your city in Settings → Widgets" : {
+
+    },
     "Settings" : {
       "localizations" : {
         "ar" : {
@@ -18712,6 +18871,12 @@
         }
       }
     },
+    "Show again with %@" : {
+
+    },
+    "Show battery" : {
+
+    },
     "Show battery indicator" : {
       "localizations" : {
         "ar" : {
@@ -18912,6 +19077,9 @@
         }
       }
     },
+    "Show Bluetooth device batteries" : {
+
+    },
     "Show calendar" : {
       "localizations" : {
         "ar" : {
@@ -19012,6 +19180,12 @@
         }
       }
     },
+    "Show camera & microphone indicators" : {
+
+    },
+    "Show clock when nothing is playing" : {
+
+    },
     "Show cool face animation while inactive" : {
       "localizations" : {
         "ar" : {
@@ -19111,6 +19285,9 @@
           }
         }
       }
+    },
+    "Show current lyric line below the closed notch" : {
+
     },
     "Show HUD in open notch" : {
       "localizations" : {
@@ -19412,6 +19589,9 @@
         }
       }
     },
+    "Show month view (tap the month name in the notch to switch)" : {
+
+    },
     "Show music live activity" : {
       "localizations" : {
         "ar" : {
@@ -19711,6 +19891,9 @@
           }
         }
       }
+    },
+    "Show page dots when tabs are hidden" : {
+
     },
     "Show percentage" : {
       "localizations" : {
@@ -20012,6 +20195,9 @@
         }
       }
     },
+    "Show seconds" : {
+
+    },
     "Show settings icon in notch" : {
       "localizations" : {
         "ar" : {
@@ -20211,6 +20397,15 @@
           }
         }
       }
+    },
+    "Show stats in the closed notch" : {
+
+    },
+    "Showing weather for %@" : {
+
+    },
+    "Shows AirPods, keyboard, mouse and trackpad battery levels in the open notch. Read when the notch opens, at most once a minute. macOS asks for Bluetooth permission the first time." : {
+
     },
     "Slider color" : {
       "localizations" : {
@@ -20812,6 +21007,9 @@
         }
       }
     },
+    "Stats are only measured while the hardware monitor is on screen. Temperature updates every 5 seconds." : {
+
+    },
     "Stopped" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -21014,6 +21212,9 @@
         }
       }
     },
+    "Swipe left or right with two fingers over the open notch to switch between widgets." : {
+
+    },
     "System" : {
       "localizations" : {
         "ar" : {
@@ -21213,6 +21414,18 @@
           }
         }
       }
+    },
+    "Temperature" : {
+
+    },
+    "Temperature unit" : {
+
+    },
+    "The clock updates once a minute. Showing seconds updates it every second, which uses slightly more energy." : {
+
+    },
+    "The closed notch always stays black to blend with the hardware notch. Translucency re-renders the blur whenever content behind the notch changes, so it uses more GPU and energy; it suits displays without a notch best." : {
+
     },
     "Time to Full Charge: %lld min" : {
       "localizations" : {
@@ -21613,6 +21826,9 @@
           }
         }
       }
+    },
+    "Translucent background (blur)" : {
+
     },
     "Two-finger swipe up on notch to close, two-finger swipe down on notch to open when **Open notch on hover** option is disabled" : {
       "localizations" : {
@@ -22114,6 +22330,9 @@
           }
         }
       }
+    },
+    "Update every" : {
+
     },
     "Upgrade to Pro" : {
       "localizations" : {
@@ -22815,6 +23034,15 @@
         }
       }
     },
+    "Weather" : {
+
+    },
+    "Weather comes from Open-Meteo and refreshes at most every 30 minutes, only while the widget is shown." : {
+
+    },
+    "Weather location" : {
+
+    },
     "Welcome" : {
       "localizations" : {
         "ar" : {
@@ -23014,6 +23242,12 @@
           }
         }
       }
+    },
+    "When the hardware monitor was the last widget you had open, the closed notch keeps showing two stats instead of the music activity. This measures in the background, so a slower update rate uses less energy." : {
+
+    },
+    "Widgets" : {
+
     },
     "Window Appearance" : {
       "localizations" : {

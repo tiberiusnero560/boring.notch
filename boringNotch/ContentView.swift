@@ -44,6 +44,14 @@ struct ContentView: View {
     @Default(.playerColorTinting) private var playerColorTinting
     @Default(.coloredSpectrogram) private var coloredSpectrogram
     @Default(.boringShelf) private var boringShelf
+    @Default(.hardwareClosedStats) private var hardwareClosedStats
+    @Default(.showPrivacyIndicators) private var showPrivacyIndicators
+    @Default(.showClosedClock) private var showClosedClock
+    @Default(.showClosedLyrics) private var showClosedLyrics
+    @Default(.notchTheme) private var notchTheme
+    @Default(.notchTranslucent) private var notchTranslucent
+    private let privacyMonitor = PrivacyIndicatorMonitor.shared
+    @Default(.showHardwareWidget) private var showHardwareWidget
 
     // Shared interactive spring for movement/resizing to avoid conflicting animations
     // Truncated springs: identical curves, but they stop rendering once visually settled
@@ -61,8 +69,53 @@ struct ContentView: View {
         return openNotchSize.width - 2 * (cornerInset + 12)
     }
 
+    /// Extra closed-notch width on each side for the camera/mic dots, when any is in use.
+    private var privacyInset: CGFloat {
+        guard showPrivacyIndicators, vm.notchState == .closed,
+              privacyMonitor.cameraInUse || privacyMonitor.microphoneInUse else { return 0 }
+        return 12
+    }
+
+    /// Closed: always pure black so it blends with the physical notch. Open: the theme colour, or
+    /// (opt-in) a blurred translucent material tinted with it.
+    @ViewBuilder
+    private var notchBackground: some View {
+        if vm.notchState == .open && notchTranslucent {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                notchTheme.color.opacity(0.55)
+            }
+        } else {
+            vm.notchState == .open ? notchTheme.color : Color.black
+        }
+    }
+
     private var isShadowVisible: Bool {
         (vm.notchState == .open || isHovering) && enableShadow
+    }
+
+    /// Shape-only shadow layer (see the `.background { notchShadow }` call site).
+    /// Zero radius when inactive so no shadow pass is rendered (structure stays stable).
+    @ViewBuilder
+    private var notchShadow: some View {
+        let shadow = currentNotchShape
+            .fill(.black)
+            .shadow(
+                color: isShadowVisible ? .black.opacity(0.7) : .clear,
+                radius: isShadowVisible ? (cornerRadiusScaling ? 6 : 4) : 0
+            )
+        if notchTranslucent {
+            // Translucent notch: cut the black fill out of the inside so only the shadow
+            // outside the edge remains and the material still shows what's behind it.
+            shadow.mask {
+                Rectangle()
+                    .padding(-40)
+                    .overlay { currentNotchShape.fill(.black).blendMode(.destinationOut) }
+                    .compositingGroup()
+            }
+        } else {
+            shadow
+        }
     }
 
     private let extendedHoverPadding: CGFloat = 30
@@ -83,8 +136,37 @@ struct ContentView: View {
         )
     }
 
+    /// Opt-in compact hardware stats in the closed notch, shown when Hardware was the last widget.
+    private var showsHardwareClosedActivity: Bool {
+        hardwareClosedStats && showHardwareWidget && coordinator.openLastTabByDefault
+            && coordinator.currentView == .hardware
+            && vm.notchState == .closed && !vm.hideOnClosed
+            && (!coordinator.expandingView.show || coordinator.expandingView.type == .music)
+    }
+
+    /// Current lyric line below the closed notch while the music live activity is showing.
+    private var showsClosedLyrics: Bool {
+        showClosedLyrics && vm.notchState == .closed && !vm.hideOnClosed
+            && musicManager.isPlaying && coordinator.musicLiveActivityEnabled
+            && !coordinator.sneakPeek.show && !showsHardwareClosedActivity
+    }
+
+    /// Idle clock in the closed notch: nothing playing and no other activity showing.
+    private var showsClosedClock: Bool {
+        showClosedClock && vm.notchState == .closed && !vm.hideOnClosed
+            && !coordinator.expandingView.show
+            && !musicManager.isPlaying && musicManager.isPlayerIdle
+    }
+
     private var computedChinWidth: CGFloat {
         var chinWidth: CGFloat = vm.closedNotchSize.width
+
+        if showsHardwareClosedActivity {
+            return chinWidth + 2 * HardwareClosedActivity.sideWidth
+        }
+        if showsClosedClock {
+            return chinWidth + 2 * ClosedClockActivity.sideWidth
+        }
 
         if coordinator.expandingView.type == .battery && coordinator.expandingView.show
             && vm.notchState == .closed && showPowerStatusNotifications
@@ -123,22 +205,28 @@ struct ContentView: View {
                         vm.notchState == .open
                         ? cornerRadiusScaling
                         ? (cornerRadiusInsets.opened.top) : (cornerRadiusInsets.opened.bottom)
-                        : cornerRadiusInsets.closed.bottom
+                        : cornerRadiusInsets.closed.bottom + privacyInset
                     )
                     .padding([.horizontal, .bottom], vm.notchState == .open ? 12 : 0)
-                    .background(.black)
+                    .background { notchBackground }
+                    .overlay(alignment: .trailing) {
+                        if privacyInset > 0 {
+                            PrivacyDots(camera: privacyMonitor.cameraInUse, microphone: privacyMonitor.microphoneInUse)
+                                .padding(.trailing, cornerRadiusInsets.closed.top + 4)
+                                .transition(.opacity)
+                        }
+                    }
                     .clipShape(currentNotchShape)
+                    // Shadow drawn from a plain shape behind the content, not from the content itself.
+                    // `.shadow` on the content forced SwiftUI to render the whole notch tree offscreen
+                    // on every frame of the open/close animation just to compute the shadow.
+                    .background { notchShadow }
                     .overlay(alignment: .top) {
                         Rectangle()
                             .fill(.black)
                             .frame(height: 1)
                             .padding(.horizontal, topCornerRadius)
                     }
-                    // Zero radius when inactive so no shadow pass is rendered (structure stays stable)
-                    .shadow(
-                        color: isShadowVisible ? .black.opacity(0.7) : .clear,
-                        radius: isShadowVisible ? (cornerRadiusScaling ? 6 : 4) : 0
-                    )
                     .padding(
                         .bottom,
                         vm.effectiveClosedNotchHeight == 0 ? 10 : 0
@@ -204,6 +292,25 @@ struct ContentView: View {
                     }
                     .sensoryFeedback(.alignment, trigger: haptics)
                     .contextMenu {
+                        Toggle("Pin Open", isOn: Binding(
+                            get: { coordinator.pinnedOpen },
+                            set: { pinned in
+                                coordinator.pinnedOpen = pinned
+                                if pinned { doOpen() }
+                            }
+                        ))
+                        Button("Hide Notch") {
+                            coordinator.setNotchHidden(true)
+                        }
+                        Text("Show again with \(KeyboardShortcuts.getShortcut(for: .toggleNotchHidden)?.description ?? "the Hide / Show shortcut")")
+                        Divider()
+                        Toggle("Music Live Activity", isOn: $coordinator.musicLiveActivityEnabled)
+                        Toggle("Lyrics on Closed Notch", isOn: $showClosedLyrics)
+                        Toggle("Clock When Idle", isOn: $showClosedClock)
+                        if showHardwareWidget {
+                            Toggle("Hardware Stats When Closed", isOn: $hardwareClosedStats)
+                        }
+                        Divider()
                         Button("Settings") {
                             DispatchQueue.main.async {
                                 SettingsWindowController.shared.showWindow()
@@ -285,9 +392,13 @@ struct ContentView: View {
                       } else if coordinator.sneakPeek.show && inlineHUD && (coordinator.sneakPeek.type != .music) && (coordinator.sneakPeek.type != .battery) && vm.notchState == .closed {
                           InlineHUD(type: $coordinator.sneakPeek.type, value: $coordinator.sneakPeek.value, icon: $coordinator.sneakPeek.icon, hoverAnimation: $isHovering, gestureProgress: $gestureProgress)
                               .transition(.opacity)
+                      } else if showsHardwareClosedActivity {
+                          HardwareClosedActivity(closedNotchWidth: vm.closedNotchSize.width, height: vm.effectiveClosedNotchHeight)
                       } else if (!coordinator.expandingView.show || coordinator.expandingView.type == .music) && vm.notchState == .closed && (musicManager.isPlaying || !musicManager.isPlayerIdle) && coordinator.musicLiveActivityEnabled && !vm.hideOnClosed {
                           MusicLiveActivity()
                               .frame(alignment: .center)
+                      } else if showsClosedClock {
+                          ClosedClockActivity(closedNotchWidth: vm.closedNotchSize.width, height: vm.effectiveClosedNotchHeight)
                       } else if !coordinator.expandingView.show && vm.notchState == .closed && (!musicManager.isPlaying && musicManager.isPlayerIdle) && showNotHumanFace && !vm.hideOnClosed  {
                           BoringFaceAnimation()
                        } else if vm.notchState == .open {
@@ -297,6 +408,12 @@ struct ContentView: View {
                        } else {
                            Rectangle().fill(.clear).frame(width: vm.closedNotchSize.width - 20, height: vm.effectiveClosedNotchHeight)
                        }
+
+                      if showsClosedLyrics {
+                          ClosedLyricsLine(width: vm.closedNotchSize.width + 2 * max(0, vm.effectiveClosedNotchHeight - 12) + 8)
+                              .padding(.bottom, 8)
+                              .transition(.opacity)
+                      }
 
                       if coordinator.sneakPeek.show {
                           if (coordinator.sneakPeek.type != .music) && (coordinator.sneakPeek.type != .battery) && !inlineHUD && vm.notchState == .closed {
@@ -342,13 +459,29 @@ struct ContentView: View {
               .zIndex(2)
             if vm.notchState == .open {
                 VStack {
-                    switch coordinator.currentView {
-                    case .home:
-                        NotchHomeView(albumArtNamespace: albumArtNamespace)
-                    case .shelf:
-                        ShelfView()
+                    // Fall back to Home if the selected widget was disabled in Settings
+                    let page = coordinator.currentView.isEnabled ? coordinator.currentView : .home
+                    Group {
+                        switch page {
+                        case .home:
+                            NotchHomeView(albumArtNamespace: albumArtNamespace)
+                        case .shelf:
+                            ShelfView()
+                        case .weather:
+                            WeatherWidgetView(width: openContentWidth)
+                        case .hardware:
+                            HardwareWidgetView(width: openContentWidth)
+                        }
                     }
+                    .id(page)
+                    // Short directional slide between widgets: offset + opacity are render-only, no relayout
+                    .transition(.asymmetric(
+                        insertion: .offset(x: 24 * coordinator.pageDirection).combined(with: .opacity),
+                        removal: .offset(x: -24 * coordinator.pageDirection).combined(with: .opacity)
+                    ))
                 }
+                // Two-finger horizontal swipe switches widgets; only installed while open
+                .background(WidgetSwipeMonitor())
                 // Fixed final width: the notch padding animates during open/close, and without this
                 // every frame proposed a new width and re-ran layout for the whole open view.
                 .frame(width: openContentWidth, alignment: .top)
@@ -551,7 +684,8 @@ struct ContentView: View {
                         self.isHovering = false
                     }
                     
-                    if self.vm.notchState == .open && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose {
+                    if self.vm.notchState == .open && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose
+                        && !self.coordinator.pinnedOpen {
                         self.vm.close()
                     }
                 }
@@ -603,11 +737,30 @@ struct ContentView: View {
             }
             if !SharingStateManager.shared.preventNotchClose { 
                 gestureProgress = .zero
+                coordinator.pinnedOpen = false
                 vm.close()
             }
 
             if Defaults[.enableHaptics] {
                 haptics.toggle()
+            }
+        }
+    }
+}
+
+/// Static camera (green) / microphone (orange) dots. Deliberately not pulsing: a repeating
+/// animation would render frames continuously for as long as a call or recording lasts.
+private struct PrivacyDots: View {
+    let camera: Bool
+    let microphone: Bool
+
+    var body: some View {
+        VStack(spacing: 3) {
+            if camera {
+                Circle().fill(Color.green).frame(width: 6, height: 6)
+            }
+            if microphone {
+                Circle().fill(Color.orange).frame(width: 6, height: 6)
             }
         }
     }

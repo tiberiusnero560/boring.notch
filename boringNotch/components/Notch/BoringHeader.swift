@@ -17,8 +17,12 @@ struct BoringHeader: View {
         let _ = PerfLog.count("BoringHeader.body")
         HStack(spacing: 0) {
             HStack {
-                if (!tvm.isEmpty || coordinator.alwaysShowTabs) && Defaults[.boringShelf] {
+                if NotchViews.enabled.count > 1 && (coordinator.alwaysShowTabs || (Defaults[.boringShelf] && !tvm.isEmpty)) {
                     TabSelectionView()
+                } else if NotchViews.enabled.count > 1 && Defaults[.showPageDots] {
+                    // Tabs hidden: show which widget is current, for swiping between them
+                    PageDots(pages: NotchViews.enabled, current: coordinator.currentView)
+                        .padding(.leading, 6)
                 } else if vm.notchState == .open {
                     EmptyView()
                 }
@@ -77,6 +81,9 @@ struct BoringHeader: View {
                             }
                             .buttonStyle(PlainButtonStyle())
                         }
+                        if Defaults[.showBluetoothBattery] {
+                            BluetoothBatteryRow()
+                        }
                         if Defaults[.showBatteryIndicator] {
                             BoringBatteryView(
                                 batteryWidth: 30,
@@ -113,4 +120,21 @@ struct BoringHeader: View {
 
 #Preview {
     BoringHeader().environmentObject(BoringViewModel())
+}
+
+
+/// Small pagination dots for the enabled widgets (static; no animation loop).
+private struct PageDots: View {
+    let pages: [NotchViews]
+    let current: NotchViews
+
+    var body: some View {
+        HStack(spacing: 5) {
+            ForEach(pages, id: \.self) { page in
+                Circle()
+                    .fill(page == current ? Color.white : Color.white.opacity(0.3))
+                    .frame(width: 5, height: 5)
+            }
+        }
+    }
 }

@@ -36,6 +36,9 @@ struct SettingsView: View {
                 NavigationLink(value: "Media") {
                     Label("Media", systemImage: "play.laptopcomputer")
                 }
+                NavigationLink(value: "Widgets") {
+                    Label("Widgets", systemImage: "square.grid.2x2")
+                }
                 NavigationLink(value: "Calendar") {
                     Label("Calendar", systemImage: "calendar")
                 }
@@ -77,6 +80,8 @@ struct SettingsView: View {
                     Appearance()
                 case "Media":
                     Media()
+                case "Widgets":
+                    WidgetSettings()
                 case "Calendar":
                     CalendarSettings()
                 case "HUD":
@@ -685,6 +690,7 @@ struct Media: View {
                         customBadge(text: "Beta")
                     }
                 }
+                LyricsSettingsRows()
             } header: {
                 Text("Media controls")
             }  footer: {
@@ -718,6 +724,9 @@ struct CalendarSettings: View {
         Form {
             Defaults.Toggle(key: .showCalendar) {
                 Text("Show calendar")
+            }
+            Defaults.Toggle(key: .calendarShowsMonth) {
+                Text("Show month view (tap the month name in the notch to switch)")
             }
             Defaults.Toggle(key: .hideCompletedReminders) {
                 Text("Hide completed reminders")
@@ -1739,6 +1748,8 @@ struct Shortcuts: View {
             }
             Section {
                 KeyboardShortcuts.Recorder("Toggle Notch Open:", name: .toggleNotchOpen)
+                KeyboardShortcuts.Recorder("Hide / Show Notch:", name: .toggleNotchHidden)
+                KeyboardShortcuts.Recorder("Quick Lookup:", name: .quickLookup)
             }
         }
         .accentColor(.effectiveAccent)

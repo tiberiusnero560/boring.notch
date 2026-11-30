@@ -50,7 +50,14 @@ struct ExpandedItem {
 class BoringViewCoordinator: ObservableObject {
     static let shared = BoringViewCoordinator()
 
-    @Published var currentView: NotchViews = .home
+    @Published var currentView: NotchViews = .home {
+        didSet {
+            // Persist so "Remember last tab" (and the closed-notch hardware stats) survive relaunch
+            if openLastTabByDefault && oldValue != currentView {
+                Defaults[.lastNotchView] = currentView
+            }
+        }
+    }
     @Published var helloAnimationRunning: Bool = false
     private var sneakPeekDispatch: DispatchWorkItem?
     private var expandingViewDispatch: DispatchWorkItem?
@@ -122,6 +129,10 @@ class BoringViewCoordinator: ObservableObject {
         }
         
         selectedScreenUUID = preferredScreenUUID ?? NSScreen.main?.displayUUID ?? ""
+
+        if openLastTabByDefault, Defaults[.lastNotchView].isEnabled {
+            currentView = Defaults[.lastNotchView]
+        }
         // Observe changes to accessibility authorization and react accordingly
         accessibilityObserver = NotificationCenter.default.addObserver(
             forName: Notification.Name.accessibilityAuthorizationChanged,
@@ -296,5 +307,54 @@ class BoringViewCoordinator: ObservableObject {
     
     func showEmpty() {
         currentView = .home
+    }
+
+    // MARK: - Pin / hide
+
+    /// While pinned, the open notch ignores hover-out and stays open.
+    @Published var pinnedOpen = false
+
+    /// Completely hidden (windows ordered out). Restored with the toggleNotchHidden shortcut.
+    @Published private(set) var notchHidden = false
+
+    func setNotchHidden(_ hidden: Bool) {
+        guard hidden != notchHidden else { return }
+        notchHidden = hidden
+        if hidden { pinnedOpen = false }
+        NotificationCenter.default.post(name: .notchHiddenChanged, object: nil)
+        PerfLog.event("Notch \(hidden ? "hidden" : "shown")")
+    }
+
+    // MARK: - Widget paging
+
+    /// +1 when moving to a later widget, -1 for an earlier one; drives the page transition direction.
+    @Published private(set) var pageDirection: CGFloat = 1
+
+    private static let pageAnimation = Animation.truncatedSpring(duration: 0.3)
+
+    /// Switches to `view` with a short directional slide (transform + opacity only, no relayout).
+    func selectWidget(_ view: NotchViews) {
+        let widgets = NotchViews.enabled
+        guard view != currentView, widgets.contains(view) else { return }
+        let from = widgets.firstIndex(of: currentView) ?? 0
+        let to = widgets.firstIndex(of: view) ?? 0
+        pageDirection = to >= from ? 1 : -1
+        withAnimation(Self.pageAnimation) {
+            currentView = view
+        }
+    }
+
+    /// Moves `step` widgets forward/backward. Returns false at either end (no wrap-around).
+    @discardableResult
+    func selectAdjacentWidget(_ step: Int) -> Bool {
+        let widgets = NotchViews.enabled
+        guard let index = widgets.firstIndex(of: currentView) else {
+            selectWidget(.home)
+            return true
+        }
+        let target = index + step
+        guard widgets.indices.contains(target) else { return false }
+        selectWidget(widgets[target])
+        return true
     }
 }

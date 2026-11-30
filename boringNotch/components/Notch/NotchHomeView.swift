@@ -415,14 +415,16 @@ struct VolumeControlView: View {
 struct NotchHomeView: View {
     @EnvironmentObject var vm: BoringViewModel
     @ObservedObject var webcamManager = WebcamManager.shared
-    @ObservedObject var batteryModel = BatteryStatusViewModel.shared
-    @ObservedObject var coordinator = BoringViewCoordinator.shared
+    // Only `firstLaunch` was read from the coordinator. Observing the whole coordinator (and the
+    // unused battery model) re-rendered the home view on every unrelated published change.
+    // Same storage key as BoringViewCoordinator.firstLaunch.
+    @AppStorage("firstLaunch") private var firstLaunch: Bool = true
     let albumArtNamespace: Namespace.ID
 
     var body: some View {
         let _ = PerfLog.count("NotchHomeView.body")
         Group {
-            if !coordinator.firstLaunch {
+            if !firstLaunch {
                 mainContent
             }
         }
@@ -474,7 +476,7 @@ struct LyricsLineView: View {
     var body: some View {
         TimelineView(LyricsSchedule(
             lineTimes: musicManager.isPlaying ? musicManager.syncedLyrics.map(\.time) : [],
-            elapsedTime: musicManager.elapsedTime,
+            elapsedTime: musicManager.elapsedTime + musicManager.lyricsOffset,
             timestampDate: musicManager.timestampDate,
             playbackRate: musicManager.playbackRate
         )) { timeline in
@@ -497,7 +499,7 @@ struct LyricsLineView: View {
     private func currentLine(at date: Date) -> String {
         if musicManager.isFetchingLyrics { return "Loading lyrics…" }
         if !musicManager.syncedLyrics.isEmpty {
-            return musicManager.lyricLine(at: musicManager.estimatedPlaybackPosition(at: date))
+            return musicManager.lyricLine(at: musicManager.estimatedPlaybackPosition(at: date) + musicManager.lyricsOffset)
         }
         let trimmed = musicManager.currentLyrics.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "No lyrics found" : trimmed.replacingOccurrences(of: "\n", with: " ")

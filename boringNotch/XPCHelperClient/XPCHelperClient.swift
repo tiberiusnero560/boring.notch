@@ -227,6 +227,40 @@ final class XPCHelperClient: NSObject {
         }
     }
     
+    /// Temperatures from the helper's sensor reader; nil if unavailable.
+    nonisolated func readTemperatures() async -> (soc: Double?, battery: Double?)? {
+        do {
+            let service = await MainActor.run {
+                ensureRemoteService()
+            }
+            let result: NSDictionary? = try await service.withContinuation { service, continuation in
+                service.readTemperatures { value in
+                    continuation.resume(returning: value)
+                }
+            }
+            guard let result else { return nil }
+            return ((result["soc"] as? NSNumber)?.doubleValue, (result["battery"] as? NSNumber)?.doubleValue)
+        } catch {
+            return nil
+        }
+    }
+
+    nonisolated func readBluetoothBatteries() async -> [[String: Any]] {
+        do {
+            let service = await MainActor.run {
+                ensureRemoteService()
+            }
+            let result: NSArray? = try await service.withContinuation { service, continuation in
+                service.readBluetoothBatteries { value in
+                    continuation.resume(returning: value)
+                }
+            }
+            return (result as? [[String: Any]]) ?? []
+        } catch {
+            return []
+        }
+    }
+
     nonisolated func setScreenBrightness(_ value: Float) async -> Bool {
         do {
             let service = await MainActor.run {
